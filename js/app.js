@@ -838,6 +838,7 @@ function tick() {
   if (onMap) {
     const v = isNum(gps.speed) ? gps.speed : 0;
     mapView.zoom = navInfo?.dist < 250 || v < 25 ? 17 : v < 70 ? 16 : 15;
+    mapView.night = isNight();
     mapView.tilt = !!S.mapTilt; $('map').classList.toggle('tilt', mapView.tilt);
     mapView.mag = Math.min(3, Math.max(0.5, (S.mapZoom || 100) / 100));
     mapView.draw(mapPos(), gps.speed > 5 ? gps.heading : NaN, nav.route, nav.seg || 0, navInfo ? 0.66 : 0.5);

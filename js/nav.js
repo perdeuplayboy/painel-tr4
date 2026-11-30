@@ -4,9 +4,36 @@
 // (O mapa escuro da CARTO passou a exigir chave em 2026.)
 
 const R = 6378137;
+// mapa do OpenStreetMap recolorido no estilo do Google Maps: rodovias amarelas/laranja, avenidas
+// amarelo-claro, ruas brancas, água azul-clara e parques verdes (cada pedaço é recolorido uma vez)
 const TILE_URL = (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
-// cores invertidas mantendo o tom: ruas claras sobre fundo escuro
-const DARK = 'invert(1) hue-rotate(180deg) brightness(.9) contrast(.85) saturate(.6)';
+function googleCores(g, w, h) {
+  const im = g.getImageData(0, 0, w, h), d = im.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, gg = d[i + 1] / 255, b = d[i + 2] / 255;
+    const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), l = (mx + mn) / 2, c = mx - mn;
+    if (c < 0.06) continue;                                          // cinzas e textos ficam
+    const s = c / (1 - Math.abs(2 * l - 1));
+    let hh = mx === r ? ((gg - b) / c) % 6 : mx === gg ? (b - r) / c + 2 : (r - gg) / c + 4;
+    hh = (hh * 60 + 360) % 360;
+    let H = hh, S = s, L = l;
+    if (s > 0.3 && (hh >= 320 || hh < 25)) { H = 42; S = 0.95; L = Math.max(l, 0.45); }              // rodovias (rosa/vermelho no OSM)
+    else if (s > 0.3 && hh < 45 && l > 0.7) { H = 50; S = 1; L = Math.max(l, 0.86); }               // avenidas (laranja-claro)
+    else if (s > 0.3 && hh >= 50 && hh < 75 && l > 0.78) { S = 0; L = 1; }                          // ruas secundárias: brancas
+    else if (s > 0.15 && hh >= 175 && hh < 215) { H = 207; S = 1; L = Math.max(0.78, Math.min(0.85, l)); }   // água
+    else if (s > 0.15 && hh >= 80 && hh < 160) { H = 100; S = 0.45; L = Math.max(l, 0.78); }        // parques e matas
+    else if (hh >= 15 && hh < 60 && s < 0.3 && l > 0.8) { S = 0.12; L = Math.min(0.97, l + 0.02); }  // fundo bege mais claro
+    else continue;
+    const q = L < 0.5 ? L * (1 + S) : L + S - L * S, p = 2 * L - q, f = t => {
+      t = (t + 1) % 1;
+      return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p;
+    };
+    d[i] = f(H / 360 + 1 / 3) * 255; d[i + 1] = f(H / 360) * 255; d[i + 2] = f(H / 360 - 1 / 3) * 255;
+  }
+  g.putImageData(im, 0, 0);
+}
+// à noite, como o modo noturno do Google: escuro azulado com as ruas claras
+const NIGHT = 'invert(1) hue-rotate(180deg) brightness(.85) contrast(.9) saturate(.8)';
 const ROUTERS = [
   'https://routing.openstreetmap.de/routed-car/route/v1/driving/',
   'https://router.project-osrm.org/route/v1/driving/',
@@ -406,22 +433,29 @@ export class MapView {
     this.tiles = new Map(); this.rot = 0; this.zoom = 16;
     this.mag = 1.15;                                                 // aproxima 15% além do nível do mapa
     this.tilt = false;                                               // mapa inclinado: o canvas é maior e deitado pelo CSS
+    this.night = false;                                              // cores noturnas (o painel avisa pelo tema)
   }
 
   tile(z, x, y) {
-    const key = `${z}/${x}/${y}`;
+    const key = `${this.night ? 'n' : 'd'}${z}/${x}/${y}`;
     let t = this.tiles.get(key);
     if (t) { this.tiles.delete(key); this.tiles.set(key, t); return t; }   // mais recente no fim
     const img = new Image();
     img.crossOrigin = 'anonymous';
     t = { img, ok: false };
-    img.onload = () => {                                                // escurece uma vez só
-      const cv = document.createElement('canvas');
-      cv.width = img.naturalWidth; cv.height = img.naturalHeight;
-      const g = cv.getContext('2d');
-      g.filter = DARK;
+    const night = this.night;
+    img.onload = () => {
+      const w = img.naturalWidth, h = img.naturalHeight, cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      const g = cv.getContext('2d', { willReadFrequently: true });
       g.drawImage(img, 0, 0);
-      t.img = cv; t.ok = true;
+      try { googleCores(g, w, h); } catch {}
+      if (night) {                                                     // noite: escurece por cima das cores novas
+        const n = document.createElement('canvas'); n.width = w; n.height = h;
+        const gn = n.getContext('2d'); gn.filter = NIGHT; gn.drawImage(cv, 0, 0);
+        t.img = n;
+      } else t.img = cv;
+      t.ok = true;
     };
     img.onerror = () => setTimeout(() => this.tiles.delete(key), 15000);     // tenta de novo depois
     img.src = TILE_URL(z, x, y);
@@ -438,7 +472,7 @@ export class MapView {
     const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
     if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#0e1013';
+    ctx.fillStyle = this.night ? '#1d2c3c' : '#ece8e1';              // cor do fundo do mapa enquanto carrega
     ctx.fillRect(0, 0, w, h);
     if (!pos) return;
 
@@ -463,7 +497,7 @@ export class MapView {
         const x = (tx * tileM - world / 2 - cx) * scale, y = (cy - (world / 2 - ty * tileM)) * scale;
         const t = this.tile(z, ((tx % n) + n) % n, ty);
         if (t.ok) { ctx.drawImage(t.img, x, y, ts, ts); continue; }
-        const up = this.tiles.get(`${z - 1}/${(((tx % n) + n) % n) >> 1}/${ty >> 1}`);   // nível anterior ampliado
+        const up = this.tiles.get(`${this.night ? 'n' : 'd'}${z - 1}/${(((tx % n) + n) % n) >> 1}/${ty >> 1}`);   // nível anterior ampliado
         if (up?.ok) {
           const s = up.img.width / 2;
           ctx.drawImage(up.img, (tx & 1) * s, (ty & 1) * s, s, s, x, y, ts, ts);
@@ -473,20 +507,19 @@ export class MapView {
 
     if (rt) {
       ctx.lineCap = ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(255, 176, 32, .9)';
-      ctx.lineWidth = 7;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       for (let i = fromSeg + 1; i < rt.merc.length; i++) {
         const [mx, my] = rt.merc[i];
         ctx.lineTo((mx - cx) * scale, (cy - my) * scale);
       }
-      ctx.stroke();
+      ctx.strokeStyle = this.night ? '#0b3d91' : '#1967d2'; ctx.lineWidth = 10; ctx.stroke();   // rota azul com borda, como no Google
+      ctx.strokeStyle = this.night ? '#8ab4f8' : '#4285f4'; ctx.lineWidth = 7; ctx.stroke();
       const [dx, dy] = rt.merc[rt.merc.length - 1];
-      ctx.fillStyle = '#ff3b30';
+      ctx.fillStyle = '#ea4335'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc((dx - cx) * scale, (cy - dy) * scale, 7, 0, 2 * Math.PI);
-      ctx.fill();
+      ctx.fill(); ctx.stroke();
     }
     ctx.restore();
 
@@ -495,13 +528,13 @@ export class MapView {
     ctx.translate(ox, oy);
     ctx.beginPath();
     ctx.moveTo(0, -11); ctx.lineTo(8, 9); ctx.lineTo(0, 4.5); ctx.lineTo(-8, 9); ctx.closePath();
-    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 2;
+    ctx.fillStyle = '#4285f4'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5;   // seta azul com borda branca
     ctx.fill(); ctx.stroke();
     ctx.restore();
 
     ctx.font = '9px sans-serif';
     ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(255, 255, 255, .45)';
+    ctx.fillStyle = this.night ? 'rgba(255, 255, 255, .5)' : 'rgba(0, 0, 0, .5)';
     ctx.fillText('© OpenStreetMap', w - 6, h - 5);
   }
 }
