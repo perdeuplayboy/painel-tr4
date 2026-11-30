@@ -13,7 +13,8 @@ export const DEFAULTS = {
   rollLimit: 30,
   pitchLimit: 35,
   invRoll: true,            // inclinômetro: inverte o lado (depende de como o celular foi montado)
-  invPitch: true,           // inclinômetro: inverte frente/trás
+  invPitch: false,          // inclinômetro: inverte frente/trás
+  pitchFix1: true,          // (já com a correção de frente/trás invertida de 29/11/2026)
   displacement: 2.0,
   ve: 0.85,
   screenW: 148.2,           // largura da área acesa da tela do G42, em mm (deitado, 2400×1080)
@@ -72,7 +73,11 @@ export function save(key, value) {
 }
 
 export function loadSettings() {
-  return { ...DEFAULTS, ...load('settings', {}) };
+  const saved = load('settings', {});
+  if ('invPitch' in saved && !('pitchFix1' in saved)) {           // a inclinação frontal vinha invertida: desvira uma vez
+    saved.invPitch = !saved.invPitch; saved.pitchFix1 = true; save('settings', saved);
+  }
+  return { ...DEFAULTS, ...saved };
 }
 
 // ---- vídeos ----
