@@ -5,7 +5,7 @@ import { loadSettings, loadUpkeep, load, save, addVideos, folderOf, listVideos, 
 import { MapView, Navigator, geocode, distM, fmtDist, arrowPath, arrowChar, packRoute, unpackRoute } from './nav.js';
 import { Spotify } from './spotify.js';
 import { Player } from './player.js';
-import { ANIMS, ANIM_NAMES, SOM, abrirMic, fecharMic } from './anims.js';
+import { ANIMS, ANIM_NAMES, SOM } from './anims.js';
 import { TELA } from './cenas.js';
 
 const $ = id => document.getElementById(id);
@@ -1460,13 +1460,7 @@ $('sFiles').addEventListener('change', async e => {
 filesInfo();
 $('sJohnnySom').checked = localStorage.getItem('johnnySom') === '1';
 $('sJohnnySom').addEventListener('change', e => localStorage.setItem('johnnySom', e.target.checked ? '1' : ''));
-$('sEqMic').checked = localStorage.getItem('eqMic') === '1';
-$('sEqMic').addEventListener('change', async e => {             // pede a permissão do microfone agora, com o toque
-  localStorage.setItem('eqMic', e.target.checked ? '1' : '');
-  if (!e.target.checked) { fecharMic(); return; }
-  if (!await abrirMic()) { e.target.checked = false; localStorage.setItem('eqMic', ''); log('Equalizador: microfone não liberado'); return; }
-  fecharMic();
-});
+try { localStorage.removeItem('eqMic'); } catch {}                  // opção antiga do microfone (tirada)
 armed($('btnResetFuel'), () => {
   fuelStats.gasolina = { km: 0, l: 0 }; fuelStats.etanol = { km: 0, l: 0 }; persist();
 });
