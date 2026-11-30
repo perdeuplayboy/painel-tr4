@@ -236,10 +236,27 @@ export class ElmBleSource {
     }
   }
 
+  // No Android, o adaptador lembrado (getDevices) muitas vezes só conecta depois de o Chrome "ver" ele
+  // anunciando: espera um anúncio (ou desiste em ms) e tenta conectar de qualquer jeito
+  async waitAdv(ms) {
+    const dev = this.device;
+    if (!dev.watchAdvertisements || dev.gatt.connected) return;
+    const ctl = new AbortController();
+    try {
+      await new Promise((res, rej) => {
+        const t = setTimeout(() => rej(new Error('o adaptador não apareceu (ligado na tomada OBD? outro app conectado nele?)')), ms);
+        dev.addEventListener('advertisementreceived', e => { clearTimeout(t); this.log(`adaptador visível (sinal ${e.rssi ?? '?'})`); res(); }, { once: true });
+        dev.watchAdvertisements({ signal: ctl.signal }).catch(e => { clearTimeout(t); rej(e); });
+      });
+    } catch (e) { this.log('aviso: ' + e.message); }
+    finally { ctl.abort(); }
+  }
+
   async open() {
     this.state = State.CONNECTING; this.err = ''; this.ecuTried = false;
     this.log(`conectando em ${this.device.name || this.device.id}`);
     try {
+      await this.waitAdv(12000);
       const server = await this.device.gatt.connect();
       let rx = null, tx = null;
       for (const p of PROFILES) {
