@@ -28,16 +28,16 @@
 </head>
 <body>
   <h1>Scanner <span>OBD</span> · só leitura</h1>
-  <p class="muted">Feche o painel no G42 (ou desligue o Bluetooth dele) antes: o adaptador só aceita uma conexão. Ignição ligada, motor ligado de preferência.
+  <p class="muted">Feche o painel no G42 (ou desligue o Bluetooth dele) antes: o adaptador só aceita uma conexão. Ignição ligada, motor ligado de preferência. Nas tarefas longas, deixe o notebook na tomada e sem suspender, e o carro em lugar aberto (motor ligado em garagem fechada é perigoso).
     Esta página só lê dados; comandos que apagam ou gravam algo na central são recusados.</p>
   <div class="row">
     <button id="btnCon" class="main">Conectar ao adaptador</button>
     <span id="st" class="st">desconectado</span>
     <span id="remoto" class="st">controle remoto: —</span>
   </div>
+  <div class="row" id="tarefas"></div>
   <div class="row">
-    <button id="btnScan" disabled>Varredura completa</button>
-    <button id="btnGrava" disabled>Gravar velocidade</button>
+    <button id="btnParar" disabled>Parar</button>
     <span id="prog"></span>
   </div>
   <div class="row">

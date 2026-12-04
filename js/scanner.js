@@ -1,23 +1,34 @@
-// Scanner OBD (só leitura): conecta no adaptador como o painel, faz uma varredura do que a central responde,
-// grava a velocidade crua andando, e aceita comandos de leitura enviados de longe pelo ntfy.sh
-// (canal na URL: scanner.html?c=…; comandos chegam em <c>-cmd e as respostas saem em <c>-res).
+// Scanner OBD (só leitura): conecta no adaptador como o painel e pergunta à central tudo o que dá para perguntar.
+// Tarefas: varredura completa, escuta passiva, procura de outras centrais, modo 22 inteiro (horas, retomável),
+// gravação andando (velocidade crua, ou tudo o que respondeu). Aceita comandos de leitura enviados de longe
+// pelo ntfy.sh (canal na URL: scanner.html?c=…; comandos chegam em <c>-cmd e as respostas saem em <c>-res).
 import { ElmBleSource, State } from './obd.js';
 
 const $ = id => document.getElementById(id);
 const hex2 = n => n.toString(16).toUpperCase().padStart(2, '0');
+const hex4 = n => n.toString(16).toUpperCase().padStart(4, '0');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const limpa = r => r.replace(/\s+/g, ' ').trim();
+const guarda = (k, v) => { try { localStorage.setItem('scan.' + k, JSON.stringify(v)); } catch {} };
+const pega = (k, d) => { try { const v = localStorage.getItem('scan.' + k); return v ? JSON.parse(v) : d; } catch { return d; } };
 
 // ---------------------------------------------------------------------------
-// o que pode ser enviado à central: só pedidos de leitura
+// o que pode ser enviado à central: só pedidos de leitura (nada que apague defeitos, grave, reinicie ou destrave)
 const MODOS_LEITURA = new Set(['01', '02', '03', '05', '06', '07', '09', '0A', '12', '13', '17', '18', '19', '1A', '21', '22', '3E', '81', '82']);
-const AT_PROIBIDO = /^AT(PP|@3|BRD|BRT|LP)/;                     // grava na memória do adaptador, muda velocidade, desliga
+const AT_PROIBIDO = /^AT(PP|@3|BRD|BRT|LP)/;                         // grava na memória do adaptador, muda a velocidade, desliga
 export function permitido(c) {
   const s = c.toUpperCase().replace(/\s+/g, '');
-  if (!s) return false;
-  if (s.startsWith('AT') || s.startsWith('ST')) return s.startsWith('AT') && !AT_PROIBIDO.test(s);
+  if (s.startsWith('AT')) return !AT_PROIBIDO.test(s);
   return /^[0-9A-F]+$/.test(s) && s.length % 2 === 0 && s.length <= 14 && MODOS_LEITURA.has(s.slice(0, 2));
 }
+
+// resposta: 'ok' (dados), 'neg:31' (a central recusou, com o motivo), ou o texto do adaptador (NO DATA, ?…)
+export function tipo(r) {
+  const h = r.replace(/\s/g, '').toUpperCase();
+  if (/^[0-9A-F]+$/.test(h)) { const m = /^7F[0-9A-F]{2}([0-9A-F]{2})/.exec(h); return m ? 'neg:' + m[1] : 'ok'; }
+  return r.replace(/[\r\n]+/g, ' ').trim().slice(0, 30) || 'vazio';
+}
+const morta = r => /UNABLE|BUS INIT|BUS ERROR|CAN ERROR|SEM CONEXAO|FB ERROR|DATA ERROR|LV RESET/i.test(r);   // central/adaptador fora: espera
 
 // ---------------------------------------------------------------------------
 // registro na tela (e para baixar)
@@ -25,29 +36,53 @@ const linhas = [];
 const t0 = Date.now();
 function log(m) {
   const l = `${((Date.now() - t0) / 1000).toFixed(1).padStart(7)}  ${m}`;
-  linhas.push(l);
+  linhas.push(l); if (linhas.length > 200000) linhas.splice(0, 50000);
   const el = $('log'), fim = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
   el.textContent += l + '\n';
-  if (el.textContent.length > 400000) el.textContent = el.textContent.slice(-300000);
+  if (el.textContent.length > 300000) el.textContent = el.textContent.slice(-200000);
   if (fim) el.scrollTop = el.scrollHeight;
 }
+const prog = s => { $('prog').textContent = s; };
 function baixar(nome, texto) {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([texto], { type: 'text/plain' })), download: nome });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
-$('btnBaixar').onclick = () => baixar(`obd-registro-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`, linhas.join('\n'));
+const agora = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+$('btnBaixar').onclick = () => baixar(`obd-registro-${agora()}.txt`, linhas.join('\n'));
 
 // ---------------------------------------------------------------------------
-// conexão: a mesma do painel, mas sem o laço de leitura (aqui quem manda é a varredura ou o controle remoto)
-class Scanner extends ElmBleSource { loop() {} }
+// conexão: a mesma do painel, mas sem o laço de leitura (aqui quem manda são as tarefas e o controle remoto)
+class Scanner extends ElmBleSource {
+  loop() {}
+  // escuta passiva (ATMA): o adaptador mostra tudo o que passa no fio, até receber qualquer caractere
+  monitor(ms) {
+    const run = async () => {
+      this.rxBuf = '';
+      await this.write('ATMA\r');
+      await sleep(ms);
+      const done = new Promise(res => { this.waiter = res; setTimeout(() => { if (this.waiter === res) { this.waiter = null; res(); } }, 3000); });
+      this.rxBuf += '\n';
+      await this.write('\r');
+      await done;
+      return this.rxBuf.replace(/[>\0]/g, '').replace(/\r\n?/g, '\n').trim();
+    };
+    const p = this.queue.then(run, run);
+    this.queue = p.catch(() => {});
+    return p;
+  }
+}
 const elm = new Scanner(m => log('obd: ' + m));
-let ocupado = false;
+const conectado = () => !!(elm.tx && elm.device?.gatt.connected);
+let tarefa = '', parar = false;
 function estado() {
-  const ok = elm.device?.gatt.connected && elm.tx;
+  const ok = conectado();
   $('st').textContent = !ok ? 'desconectado' : elm.state === State.CONNECTED ? 'conectado à central' : elm.state === State.WAIT_ECU ? 'adaptador ok, central não respondeu' : elm.state;
   $('st').className = 'st ' + (ok && elm.state === State.CONNECTED ? 'ok' : ok ? '' : 'bad');
-  for (const b of ['btnScan', 'btnGrava', 'btnCmd']) $(b).disabled = !ok;
-  $('btnScan').disabled ||= ocupado;
+  for (const b of document.querySelectorAll('[data-tarefa]')) b.disabled = !ok || !!tarefa;
+  $('btnCmd').disabled = !ok;
+  $('btnParar').disabled = !tarefa;
+  const r22 = pega('m22', null);
+  $('b22').textContent = r22 && r22.i > 0 && r22.i < 65536 ? `Modo 22 (continuar de ${hex4(r22.i)})` : 'Modo 22 inteiro (horas)';
 }
 setInterval(estado, 1000);
 $('btnCon').onclick = async () => {
@@ -63,17 +98,79 @@ $('btnCon').onclick = async () => {
 // um comando, com tempo de resposta
 async function envia(c, timeout = 2000) {
   if (!permitido(c)) { log(`RECUSADO (não é só leitura): ${c}`); return { c, r: 'RECUSADO', ms: 0 }; }
-  if (!elm.tx || !elm.device?.gatt.connected) return { c, r: 'SEM CONEXAO', ms: 0 };
+  if (!conectado()) return { c, r: 'SEM CONEXAO', ms: 0 };
   const a = performance.now();
   const r = limpa(await elm.cmd(c.toUpperCase().replace(/\s+/g, ''), timeout));
-  const ms = Math.round(performance.now() - a);
-  return { c, r, ms };
+  return { c, r, ms: Math.round(performance.now() - a) };
+}
+// central caiu (ignição desligou, Bluetooth caiu): espera ela voltar a responder antes de seguir
+async function aguardaCentral() {
+  let n = 0;
+  while (!parar) {
+    if (conectado()) { const x = await envia('0100', 6000); if (x.r.includes('41 00') || x.r.includes('4100')) return true; }
+    if (n++ % 6 === 0) { log('esperando a central voltar a responder (ignição ligada? adaptador conectado?)'); prog('esperando a central…'); }
+    await sleep(5000);
+  }
+  return false;
+}
+// pergunta com nova tentativa se a central sumiu no meio
+async function pergunta(c, timeout) {
+  for (;;) {
+    const x = await envia(c, timeout);
+    if (!morta(x.r) || parar) return x;
+    log(`${c} -> ${x.r} (central fora?)`);
+    if (!await aguardaCentral()) return x;
+  }
 }
 $('btnCmd').onclick = async () => { const c = $('cmd').value.trim(); if (!c) return; const x = await envia(c); log(`${x.c} -> ${x.r}  (${x.ms} ms)`); };
 $('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnCmd').click(); });
 
 // ---------------------------------------------------------------------------
-// varredura: tudo o que a central sabe responder (padrão OBD e os pedidos próprios da Mitsubishi)
+// envio para o Claude pelo ntfy (texto grande vai como arquivo)
+const canal = new URLSearchParams(location.search).get('c') || '';
+const remoto = /^[A-Za-z0-9_-]{12,64}$/.test(canal);
+async function publica(titulo, corpo) {
+  if (!remoto) return;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await fetch(`https://ntfy.sh/${canal}-res`, { method: 'POST', body: corpo, headers: { Title: titulo, ...(corpo.length > 3500 ? { Filename: titulo.replace(/\W+/g, '-') + '.txt' } : {}) } });
+      if (r.ok) { log(`enviado ao Claude: ${titulo}`); return; }
+      log(`não consegui enviar (${r.status}), tento de novo`);
+    } catch (e) { log('não consegui enviar: ' + e.message); }
+    await sleep(15000);
+  }
+}
+// resultado que cresce aos poucos: vai mandando em partes (a cada 5 min) e guarda tudo para baixar no fim
+function lote(nome) {
+  const tudo = [], novo = [];
+  let parte = 0, ultimo = Date.now();
+  return {
+    add(l) { tudo.push(l); novo.push(l); if (Date.now() - ultimo > 300000) this.envia(); },
+    envia() { if (!novo.length) return; ultimo = Date.now(); publica(`${nome} parte ${++parte}`, novo.splice(0).join('\n')); },
+    fim() { this.envia(); baixar(`obd-${nome}-${agora()}.txt`, tudo.join('\n')); },
+  };
+}
+// o que respondeu com dados (para a gravação andando)
+function descoberto(c) {
+  if (!/^(01|21|22)/.test(c) || /^01(00|20|40|60|80|A0|C0|E0)$/.test(c)) return;
+  const d = pega('descobertos', []);
+  if (!d.includes(c)) { d.push(c); guarda('descobertos', d); }
+}
+
+// executa uma tarefa por vez, com a tela acesa
+async function roda(nome, fn) {
+  if (tarefa) { log(`já está rodando: ${tarefa}`); return; }
+  if (!conectado()) { log('conecte o adaptador primeiro'); return; }
+  tarefa = nome; parar = false; estado();
+  let tela = null; try { tela = await navigator.wakeLock?.request('screen'); } catch {}
+  log(`== ${nome}: começou`);
+  try { await fn(); log(`== ${nome}: ${parar ? 'parada' : 'terminou'}`); } catch (e) { log(`== ${nome} parou com erro: ${e.message}`); }
+  finally { tarefa = ''; try { tela?.release(); } catch {} estado(); }
+}
+$('btnParar').onclick = () => { parar = true; log('parando…'); };
+
+// ---------------------------------------------------------------------------
+// 1) varredura completa da central do motor (uns 10 min): todos os números de cada serviço de leitura
 const bits = (r, modo, pid) => {                                       // "41 00 BE 3E B8 11" → lista dos PIDs ligados
   const h = r.replace(/\s/g, ''), i = h.indexOf(hex2(0x40 + modo) + hex2(pid));
   if (i < 0) return null;
@@ -83,91 +180,178 @@ const bits = (r, modo, pid) => {                                       // "41 00
   for (let b = 0; b < 32; b++) if ((v >>> (31 - b)) & 1) out.push(pid + b + 1);
   return out;
 };
-const responde = r => /^[0-9A-F ]+$/i.test(r) && !/^7F/i.test(r.replace(/\s/g, ''));
-
-async function varredura() {
-  if (ocupado) return null;
-  ocupado = true; estado();
-  const out = [], reg = x => { out.push(`${x.c.padEnd(8)} ${x.r}  (${x.ms} ms)`); log(`${x.c} -> ${x.r}  (${x.ms} ms)`); return x; };
-  const prog = s => { $('prog').textContent = s; };
-  try {
-    out.push(`# varredura ${new Date().toLocaleString('pt-BR')}`);
-    for (const c of ['ATI', 'AT@1', 'ATDP', 'ATDPN', 'ATRV']) reg(await envia(c, 2000));
-    // modo 01: quais sensores existem, e o valor de cada um (duas vezes, para ver se muda)
-    const pids = [];
-    for (let base = 0; base <= 0xC0; base += 0x20) {
-      const x = reg(await envia('01' + hex2(base), 4000)), b = bits(x.r, 1, base);
-      if (!b) break;
-      pids.push(...b.filter(p => p % 0x20));
-      if (!b.includes(base + 0x20)) break;
-    }
-    out.push(`# modo 01 suportados: ${pids.map(hex2).join(' ')}`);
-    for (const [i, p] of pids.entries()) { prog(`modo 01: ${i + 1}/${pids.length}`); reg(await envia('01' + hex2(p), 2000)); reg(await envia('01' + hex2(p), 2000)); }
-    // modo 09 (identificação; o chassi/VIN fica de fora), defeitos gravados, pendentes e permanentes
-    prog('identificação e defeitos');
-    const m9 = bits(reg(await envia('0900', 4000)).r, 9, 0) || [];
-    for (const p of m9.filter(p => p !== 2 && p !== 1 && p < 0x20)) reg(await envia('09' + hex2(p), 4000));
-    for (const c of ['03', '07', '0A', '0200']) reg(await envia(c, 4000));
-    // pedidos próprios do fabricante (KWP2000): identificação da central e blocos de dados
-    for (let p = 0x80; p <= 0x9F; p++) { prog(`identificação 1A: ${hex2(p)}`); const x = await envia('1A' + hex2(p), 1500); if (responde(x.r)) reg(x); else out.push(`${x.c.padEnd(8)} ${x.r}`); }
-    let blocos = 0;
-    for (let p = 0x01; p <= 0xFF; p++) {
-      prog(`blocos 21: ${hex2(p)} (${blocos} responderam)`);
-      const x = await envia('21' + hex2(p), 1500);
-      if (responde(x.r)) { blocos++; reg(x); } else out.push(`${x.c.padEnd(8)} ${x.r}`);
-    }
-    out.push(`# fim: ${blocos} blocos 21 responderam`);
-    prog(`varredura pronta (${blocos} blocos do fabricante)`);
-    log('varredura pronta');
-    return out.join('\n');
-  } catch (e) { log('varredura parou: ' + e.message); prog('varredura parou: ' + e.message); return out.join('\n'); }
-  finally { ocupado = false; estado(); }
-}
-$('btnScan').onclick = async () => {
-  const txt = await varredura();
-  if (!txt) return;
-  baixar('obd-varredura.txt', txt);
-  await publica('varredura', txt);
-};
-
-// ---------------------------------------------------------------------------
-// gravação: velocidade, rotação, acelerador e carga crus, o mais rápido possível, para ver o que a central
-// responde quando você solta o acelerador (o painel às vezes mostra 0 nessa hora)
-let gravando = false, grav = [];
-async function gravar() {
-  if (gravando) { gravando = false; return; }
-  gravando = true; grav = ['# t(s) | 010D velocidade | 010C rpm | 0111 acelerador | 0104 carga   (resposta crua e ms)'];
-  $('btnGrava').textContent = 'Parar gravação';
-  log('gravando… ande normalmente, acelere e solte algumas vezes');
-  const a = performance.now();
-  let ultimoEnvio = Date.now(), n = 0;
-  while (gravando && elm.device?.gatt.connected) {
-    const v = [];
-    for (const c of ['010D', '010C', '0111', '0104']) { const x = await envia(c, 1000); v.push(`${x.r} (${x.ms})`); }
-    const kmh = (/410D([0-9A-F]{2})/i.exec(v[0].replace(/\s/g, '')) || [])[1];
-    grav.push(`${((performance.now() - a) / 1000).toFixed(2)} | ${v.join(' | ')}`);
-    if (++n % 10 === 0) $('prog').textContent = `gravando: ${n} leituras · ${kmh ? parseInt(kmh, 16) + ' km/h' : 'sem velocidade'}`;
-    if (Date.now() - ultimoEnvio > 120000) { ultimoEnvio = Date.now(); publica('gravacao-parcial', grav.join('\n')); }   // vai mandando, caso a página feche
+async function servico(L, nome, cmds, timeout = 1500) {
+  const cont = {};
+  let seguidos = 0;
+  for (const [i, c] of cmds.entries()) {
+    if (parar) return;
+    prog(`${nome}: ${i + 1}/${cmds.length}`);
+    const x = await pergunta(c, timeout), t = tipo(x.r);
+    cont[t] = (cont[t] || 0) + 1;
+    if (t === 'ok') { L.add(`${c.padEnd(10)} ${x.r}  (${x.ms} ms)`); log(`${c} -> ${x.r}`); descoberto(c); }
+    else L.add(`${c.padEnd(10)} ${x.r}`);
+    // serviço que a central não tem (recusa "11"/"7F") ou adaptador que não entende ("?"): não insiste
+    seguidos = t === 'neg:11' || t === '?' ? seguidos + 1 : 0;
+    if (seguidos >= 12 && i === seguidos - 1) { L.add(`# ${nome}: a central não tem esse serviço, pulei o resto`); break; }
   }
-  gravando = false;
-  $('btnGrava').textContent = 'Gravar velocidade';
-  log(`gravação parada: ${n} leituras`);
-  baixar('obd-gravacao.txt', grav.join('\n'));
-  await publica('gravacao', grav.join('\n'));
+  L.add(`# ${nome}: ${Object.entries(cont).map(([k, v]) => `${k}=${v}`).join(' ')}`);
 }
-$('btnGrava').onclick = gravar;
+const faixa = (pre, de, ate, fmt = hex2, pula = []) => { const o = []; for (let i = de; i <= ate; i++) if (!pula.includes(i)) o.push(pre + fmt(i)); return o; };
+async function varredura() {
+  const L = lote('varredura');
+  L.add(`# varredura ${new Date().toLocaleString('pt-BR')}`);
+  for (const c of ['ATI', 'AT@1', 'ATDP', 'ATDPN', 'ATKW', 'ATRV']) { const x = await envia(c, 2000); L.add(`${c.padEnd(10)} ${x.r}`); log(`${c} -> ${x.r}`); }
+  // modo 01: o mapa do que existe e depois todos os 256 números (às vezes a central responde fora do mapa)
+  const sup = [];
+  for (let base = 0; base <= 0xE0; base += 0x20) {
+    const x = await pergunta('01' + hex2(base), 4000), b = bits(x.r, 1, base);
+    L.add(`${('01' + hex2(base)).padEnd(10)} ${x.r}`);
+    if (!b) break;
+    sup.push(...b.filter(p => p % 0x20));
+    if (!b.includes(base + 0x20)) break;
+  }
+  L.add(`# modo 01 no mapa: ${sup.map(hex2).join(' ')}`);
+  await servico(L, 'modo 01', faixa('01', 1, 0xFF, hex2, [0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0, 0xE0]));
+  for (const p of sup) { if (parar) return; const x = await pergunta('01' + hex2(p), 1500); L.add(`${('01' + hex2(p)).padEnd(10)} ${x.r}  (de novo)`); }
+  await servico(L, 'retrato do defeito (02)', ['0200', '0202', ...sup.map(p => '02' + hex2(p) + '00')]);
+  await servico(L, 'defeitos', ['03', '07', '0A', '1802FF00', '1800FF00', '1300', '12']);
+  await servico(L, 'sondas (05)', faixa('05', 0, 0x0A).flatMap(c => [c + '01', c + '02', c + '05', c + '06']));
+  await servico(L, 'testes (06)', faixa('06', 0, 0xFF));
+  await servico(L, 'identificação (09, sem o chassi)', faixa('09', 0, 0xFF, hex2, [2]));
+  await servico(L, 'identificação do fabricante (1A)', faixa('1A', 0, 0xFF));
+  await servico(L, 'blocos do fabricante (21)', faixa('21', 0, 0xFF));
+  await servico(L, 'manter (3E)', ['3E', '3E00', '3E01']);
+  L.fim();
+  prog('varredura pronta');
+}
+
+// 2) escuta passiva: o que passa no fio sem ninguém perguntar
+async function escuta() {
+  const L = lote('escuta');
+  await envia('ATH1'); await envia('ATS1');
+  for (let i = 0; i < 3 && !parar; i++) {
+    prog(`escutando ${i + 1}/3 (20 s)`);
+    const r = await elm.monitor(20000);
+    L.add(`# escuta ${i + 1} (20 s):\n${r}`);
+    log(`escuta ${i + 1}: ${r.split(/\r|\n/).filter(Boolean).length} linhas`);
+  }
+  await envia('ATS0'); await envia('ATH0');
+  L.fim(); prog('escuta pronta');
+}
+
+// 3) outras centrais (câmbio, ABS, airbag…): tenta abrir conversa em cada endereço, pelas três formas da linha K
+// (ou pelos endereços do CAN, se o carro for CAN). Leva de 30 min a 1h30; dá para parar e retomar.
+const PRIMEIRO = [0x10, 0x11, 0x12, 0x17, 0x18, 0x19, 0x1A, 0x20, 0x28, 0x29, 0x2A, 0x33, 0x40, 0x41, 0x50, 0x58, 0x60, 0x6A, 0x71, 0x72];
+async function restaura() { await envia('ATZ', 4000); await elm.initAdapter(); if (await elm.initEcu()) elm.state = State.CONNECTED; }
+async function centrais() {
+  const L = lote('centrais');
+  const dpn = (await envia('ATDPN')).r, can = /A?[6-9]\s*$/i.test(dpn);
+  L.add(`# protocolo da central do motor: ${dpn} (${can ? 'CAN' : 'linha K'})`);
+  const sondas = ['3E', '1A80', '1A87', '1A90', '1A91', '1A9B', '2101', '2102', '0100', '03', '1802FF00'];
+  const achou = async (nome) => {
+    L.add(`## RESPONDEU: ${nome}`); log(`>>> central encontrada: ${nome}`);
+    for (const c of sondas) { const x = await envia(c, 2500); L.add(`   ${c.padEnd(10)} ${x.r}`); }
+    L.envia();
+  };
+  await envia('ATH1');
+  if (can) {
+    for (let id = 0x700; id <= 0x7FF && !parar; id++) {
+      if (id % 8 === 0) prog(`CAN ${id.toString(16)}`);
+      await envia('ATSH' + id.toString(16).toUpperCase());
+      const x = await envia('3E00', 600);
+      if (tipo(x.r) === 'ok' || /^7F/.test(x.r.replace(/\s/g, '').slice(3))) await achou(`CAN ${id.toString(16)} (${x.r})`);
+    }
+  } else {
+    const feitos = pega('centrais', []);
+    const ordem = [...PRIMEIRO, ...Array.from({ length: 256 }, (_, n) => n).filter(n => !PRIMEIRO.includes(n) && n !== 0xF1)];
+    for (const [k, a] of ordem.entries()) {
+      if (parar) break;
+      if (feitos.includes(a)) continue;
+      const ad = hex2(a);
+      prog(`linha K: endereço ${ad} (${k + 1}/${ordem.length})`);
+      for (const [sp, init] of [['4', 'ATSI'], ['5', 'ATFI'], ['3', 'ATSI']]) {
+        if (parar) break;
+        await envia('ATSP' + sp);
+        await envia('ATIIA' + ad);
+        await envia(sp === '3' ? 'ATSH686AF1' : `ATSH81${ad}F1`);
+        await envia(sp === '3' ? 'ATWM686AF101' : `ATWM81${ad}F13E`);
+        const x = await envia(init, 8000);
+        L.add(`${ad} ATSP${sp} ${init}: ${x.r}`);
+        if (/OK/i.test(x.r) && !/ERROR/i.test(x.r)) await achou(`endereço ${ad} pelo protocolo ${sp}`);
+        else if (x.r === '?') { L.add(`# o adaptador não aceita ${init} no protocolo ${sp}`); }
+      }
+      feitos.push(a); guarda('centrais', feitos);
+    }
+    if (!parar) guarda('centrais', []);                              // terminou: a próxima vez começa do zero
+  }
+  await restaura();
+  L.fim(); prog('procura de centrais pronta');
+}
+
+// 4) modo 22 inteiro (0000 a FFFF) na central do motor: umas 4 a 6 horas. Guarda onde parou e continua depois.
+async function modo22() {
+  const L = lote('modo22');
+  const st = pega('m22', { i: 0, achados: 0, cont: {} });
+  if (st.i >= 65536) Object.assign(st, { i: 0, achados: 0, cont: {} });
+  L.add(`# modo 22 a partir de ${hex4(st.i)} (${new Date().toLocaleString('pt-BR')})`);
+  const a0 = performance.now(), i0 = st.i;
+  let seguidos = 0;
+  for (; st.i < 65536 && !parar; st.i++) {
+    const c = '22' + hex4(st.i), x = await pergunta(c, 1500), t = tipo(x.r);
+    if (morta(x.r)) break;                                             // parou de esperar (botão Parar)
+    st.cont[t] = (st.cont[t] || 0) + 1;
+    if (t === 'ok') { st.achados++; L.add(`${c}  ${x.r}  (${x.ms} ms)`); log(`${c} -> ${x.r}`); descoberto(c); }
+    seguidos = t === 'neg:11' || t === '?' ? seguidos + 1 : 0;
+    if (seguidos >= 32 && st.i - seguidos < i0 + 1) { L.add('# a central não tem o serviço 22: parei'); st.i = 65536; break; }
+    if (st.i % 64 === 0) {
+      guarda('m22', st);
+      const vel = (st.i - i0 + 1) / ((performance.now() - a0) / 1000), falta = (65536 - st.i) / Math.max(vel, 0.01);
+      prog(`modo 22: ${hex4(st.i)} · ${st.achados} responderam · faltam ~${Math.round(falta / 60)} min`);
+    }
+  }
+  guarda('m22', st);
+  L.add(`# modo 22 até ${hex4(Math.min(st.i, 65535))}: ${Object.entries(st.cont).map(([k, v]) => `${k}=${v}`).join(' ')}`);
+  L.fim();
+}
+
+// 5) gravação andando: a velocidade crua (para achar por que zera ao soltar o acelerador), ou tudo o que já respondeu
+async function grava(tudo) {
+  const L = lote(tudo ? 'gravacao-tudo' : 'gravacao');
+  const extra = tudo ? pega('descobertos', []).filter(c => !['010D', '010C', '0111', '0104'].includes(c)) : [];
+  const cmds = ['010D', '010C', '0111', '0104', ...extra];
+  L.add(`# t(s) | ${cmds.join(' | ')}   (resposta crua e ms)`);
+  log(`gravando ${cmds.length} leituras por volta… ande normalmente, acelere e solte algumas vezes`);
+  const a = performance.now();
+  let n = 0;
+  while (!parar) {
+    const v = [];
+    for (const c of cmds) { const x = await envia(c, 1000); v.push(`${x.r} (${x.ms})`); if (parar) break; }
+    if (!conectado()) { log('conexão caiu; esperando voltar'); await sleep(3000); continue; }
+    L.add(`${((performance.now() - a) / 1000).toFixed(2)} | ${v.join(' | ')}`);
+    const kmh = (/410D([0-9A-F]{2})/i.exec(v[0].replace(/\s/g, '')) || [])[1];
+    if (++n % 5 === 0) prog(`gravando: ${n} voltas · ${kmh ? parseInt(kmh, 16) + ' km/h' : 'sem velocidade'}`);
+  }
+  L.fim();
+}
+
+const TAREFAS = {
+  varredura: ['Varredura completa (~10 min)', varredura],
+  escuta: ['Escuta passiva (1 min)', escuta],
+  centrais: ['Outras centrais (até 1h30)', centrais],
+  modo22: ['Modo 22 inteiro (horas)', modo22],
+  gravar: ['Gravar velocidade (andando)', () => grava(false)],
+  gravartudo: ['Gravar tudo o que respondeu (andando)', () => grava(true)],
+};
+for (const [k, [nome, fn]] of Object.entries(TAREFAS)) {
+  const b = Object.assign(document.createElement('button'), { textContent: nome, disabled: true });
+  b.dataset.tarefa = k; if (k === 'modo22') b.id = 'b22';
+  b.onclick = () => roda(nome, fn);
+  $('tarefas').append(b);
+}
 
 // ---------------------------------------------------------------------------
-// controle remoto pelo ntfy.sh (só se a página foi aberta com ?c=…)
-const canal = new URLSearchParams(location.search).get('c') || '';
-async function publica(titulo, corpo) {
-  if (!canal) return;
-  try {
-    const r = await fetch(`https://ntfy.sh/${canal}-res`, { method: 'POST', body: corpo, headers: { Title: titulo, ...(corpo.length > 3500 ? { Filename: titulo + '.txt' } : {}) } });
-    log(r.ok ? `enviado ao Claude: ${titulo}` : `não consegui enviar (${r.status})`);
-  } catch (e) { log('não consegui enviar: ' + e.message); }
-}
-if (/^[A-Za-z0-9_-]{12,64}$/.test(canal)) {
+// controle remoto: comandos de leitura e tarefas chegam pelo ntfy
+if (remoto) {
   $('remoto').textContent = 'controle remoto: ligado'; $('remoto').className = 'st ok';
   const es = new EventSource(`https://ntfy.sh/${canal}-cmd/sse`);
   es.onopen = () => log('controle remoto conectado');
@@ -175,17 +359,23 @@ if (/^[A-Za-z0-9_-]{12,64}$/.test(canal)) {
     let m, p;
     try { m = JSON.parse(e.data); p = JSON.parse(m.message); } catch { return; }
     if (m.event !== 'message') return;
-    if (p.acao === 'varredura') { const t = await varredura(); if (t) publica('varredura', t); return; }
-    if (p.acao === 'gravar') { if (!gravando) gravar(); return; }
-    if (p.acao === 'parar') { gravando = false; return; }
-    if (p.acao === 'estado') { publica('estado', JSON.stringify({ conectado: !!elm.device?.gatt.connected, estado: elm.state, protocolo: limpa(elm.protocol || ''), ocupado, gravando, erro: elm.err })); return; }
-    const lista = Array.isArray(p.lista) ? p.lista.slice(0, 300) : p.c ? [p.c] : [];
+    if (p.acao === 'parar') { parar = true; log('(remoto) parar'); return; }
+    if (p.acao === 'estado') {
+      publica('estado', JSON.stringify({ conectado: conectado(), estado: elm.state, protocolo: limpa(elm.protocol || ''), tarefa, prog: $('prog').textContent, m22: pega('m22', null)?.i, descobertos: pega('descobertos', []).length, erro: elm.err }));
+      return;
+    }
+    if (p.acao === 'zerar' && !tarefa) { for (const k of ['m22', 'centrais', 'descobertos']) localStorage.removeItem('scan.' + k); log('(remoto) progresso zerado'); return; }
+    if (TAREFAS[p.acao]) { roda(TAREFAS[p.acao][0], TAREFAS[p.acao][1]); return; }
+    const lista = Array.isArray(p.lista) ? p.lista.slice(0, 500) : p.c ? [p.c] : [];
     if (!lista.length) return;
     const res = [];
-    for (const c of lista) { const x = await envia(String(c), Math.min(30000, p.t || 2000)); res.push(x); log(`(remoto) ${x.c} -> ${x.r}  (${x.ms} ms)`); }
+    for (const c of lista) {
+      const x = String(c).toUpperCase().startsWith('ATMA') ? { c, r: await elm.monitor(Math.min(60000, p.t || 10000)), ms: 0 } : await envia(String(c), Math.min(30000, p.t || 2000));
+      res.push(x); log(`(remoto) ${x.c} -> ${x.r.slice(0, 200)}  (${x.ms} ms)`);
+    }
     publica('resp ' + (p.id || ''), JSON.stringify({ id: p.id, res }));
   };
   es.onerror = () => {};
 }
-log('página pronta. Toque em "Conectar ao adaptador" e escolha o KONNWEI (aperte o botão dele se não aparecer).');
+log('página pronta. Clique em "Conectar ao adaptador" e escolha o KONNWEI (aperte o botão dele se não aparecer).');
 estado();
