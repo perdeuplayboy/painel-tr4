@@ -1460,6 +1460,19 @@ $('btnQuit').addEventListener('click', e => {
   setTimeout(() => { e.target.textContent = 'use o botão início'; }, 400);   // se não deixou
 });
 $('btnConnect').addEventListener('click', pickAdapter);
+// scanner OBD (só leitura) e modo pesquisa: sem digitar nada no G42 (o canal do Claude fica aqui)
+const CANAL_SCAN = 'tr4-scan-7e37c0d5c1ce3fd96e';
+$('btnScanner').addEventListener('click', () => {
+  src?.stop();                                                        // solta o adaptador (ele só aceita uma conexão)
+  location.href = 'scanner.html?c=' + CANAL_SCAN;
+});
+$('sPesquisa').checked = !!pesqCanal;
+$('sPesquisa').addEventListener('change', e => {
+  if (e.target.checked) localStorage.setItem('tr4.pesquisaCanal', CANAL_SCAN);
+  else localStorage.removeItem('tr4.pesquisaCanal');                 // o progresso fica guardado, se ligar de novo continua
+  log(`modo pesquisa ${e.target.checked ? 'ligado' : 'desligado'}; reabrindo o painel`);
+  setTimeout(() => location.reload(), 800);
+});
 // parcial: um toque pede confirmação ("toque de novo para zerar"), o segundo em até 4 s zera
 let parcialTimer = 0;
 $('parcial').addEventListener('pointerdown', e => e.stopPropagation());     // não troca de página
