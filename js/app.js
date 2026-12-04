@@ -5,7 +5,7 @@ import { loadSettings, loadUpkeep, load, save, addVideos, folderOf, listVideos, 
 import { MapView, Navigator, geocode, distM, fmtDist, arrowPath, arrowChar, packRoute, unpackRoute } from './nav.js';
 import { Spotify } from './spotify.js';
 import { Player } from './player.js';
-import { ANIMS, ANIM_NAMES, SOM } from './anims.js';
+import { ANIMS, ANIM_NAMES } from './anims.js';
 import { TELA } from './cenas.js';
 
 const $ = id => document.getElementById(id);
@@ -532,7 +532,6 @@ armed($('btnNavCancel'), stopNav);
 // ---------------------------------------------------------------------------
 // Spotify: a música da sua conta, tocando no seu celular ou em outro aparelho
 const spot = new Spotify({ load, save });
-SOM.tocando = () => spot.connected && spot.now ? !!spot.now.playing : spot.connected ? false : null;
 if (DEMO && !spot.connected) {                                  // música de mentira para testar a tela
   Object.defineProperty(spot, 'connected', { value: true });
   spot.now = { title: 'Highway Star', artist: 'Deep Purple', art: 'https://i.scdn.co/image/ab67616d00001e02ff9ca10b55ce82ae553c8228', playing: true, progress: 62000, duration: 368000, device: 'Moto G (demo)', at: Date.now() };

@@ -14,23 +14,18 @@ import { loadJohnnyFiles, extraURL, extrasReady } from './store.js';
 
 const TAU = Math.PI * 2;
 
-// Equalizador de LEDs: barras "dançando" com picos que caem devagar; com o Spotify pausado, quase param
-export const SOM = { tocando: () => null };          // o painel diz se o Spotify está tocando (null: não sabe)
-const peaks = [], eqLv = [];
+// Equalizador de LEDs: barras "dançando" com picos que caem devagar
+const peaks = [];
 function equalizer(ctx, w, h, t, color) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, w, h);
   const n = 26, gap = w * 0.008, bw = (w - gap * (n + 1)) / n;
   const rows = 16, seg = (h * 0.86) / rows;
-  const parado = SOM.tocando() === false;                            // Spotify pausado: barras quase paradas
   for (let i = 0; i < n; i++) {
     const f = i / n;
     let v = 0.55 + 0.22 * Math.sin(t * 2.3 + i * 0.6) + 0.16 * Math.sin(t * 5.1 + i * 1.9) +
       0.12 * Math.sin(t * 11.3 + i * 0.37) + 0.1 * Math.sin(t * 1.3 + i * 3.1);
-    v *= 1.1 - 0.4 * f;                                               // graves mais altos
-    if (parado) v *= 0.12;
-    eqLv[i] = Math.max(v, (eqLv[i] ?? 0) - 0.06);                    // sobe na hora, desce devagar
-    v = Math.max(0.03, Math.min(1, eqLv[i]));
+    v = Math.max(0.05, Math.min(1, v * (1.1 - 0.4 * f)));        // graves mais altos
     const lit = Math.round(v * rows);
     peaks[i] = Math.max(lit, (peaks[i] ?? 0) - 0.15);
     const x = gap + i * (bw + gap);
