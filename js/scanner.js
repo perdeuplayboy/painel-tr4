@@ -119,6 +119,40 @@ class Scanner extends ElmBleSource {
 }
 const elm = new Scanner(m => log('obd: ' + m));
 const conectado = () => !!(elm.tx && elm.device?.gatt.connected);
+
+// Bluetooth clássico: pareado no Windows, o adaptador vira uma porta COM, e o Chrome fala com ela pela Web Serial
+$('btnSerial').onclick = async () => {
+  if (!navigator.serial) { log('este navegador não tem porta serial (use o Chrome no computador)'); return; }
+  let porta;
+  try { porta = await navigator.serial.requestPort(); } catch (e) { log('não escolheu a porta: ' + e.message); return; }
+  const info = porta.getInfo?.() || {};
+  log(`porta escolhida ${info.bluetoothServiceClassId ? '(Bluetooth)' : ''} ${JSON.stringify(info)}`);
+  try {
+    await limite(porta.open({ baudRate: 38400 }), 20000, 'abrir a porta');
+  } catch (e) { log('não abriu a porta: ' + e.message + ' (adaptador ligado? aperte o botão dele e tente de novo)'); return; }
+  const dec = new TextDecoder(), wr = porta.writable.getWriter();
+  const dev = { name: 'porta serial', id: 'serial', gatt: { connected: true, disconnect() { this.connected = false; porta.close().catch(() => {}); } } };
+  elm.device = dev; elm.wantConnected = false;
+  elm.tx = { properties: { writeWithoutResponse: true }, writeValueWithoutResponse: b => wr.write(b) };
+  (async () => {                                                       // tudo o que chega vai para o mesmo leitor do Bluetooth
+    while (porta.readable && dev.gatt.connected) {
+      const rd = porta.readable.getReader();
+      try { for (;;) { const { value, done } = await rd.read(); if (done) break; elm.onData(dec.decode(value)); } }
+      catch (e) { log('porta serial: ' + e.message); dev.gatt.connected = false; }
+      finally { rd.releaseLock(); }
+    }
+    log('porta serial fechada');
+  })();
+  try {
+    log('porta aberta; falando com o adaptador (ATZ…)');
+    elm.state = State.INIT;
+    if (!await elm.initAdapter()) { log('o adaptador não respondeu aos comandos AT pela porta serial'); return; }
+    log('procurando a central do motor (pode levar até 1 min)…');
+    elm.state = await elm.initEcu() ? State.CONNECTED : State.WAIT_ECU;
+    log(elm.state === State.CONNECTED ? `central do motor respondeu (protocolo ${limpa(elm.protocol || '?')})` : 'adaptador ok, mas a central não respondeu: ' + elm.err);
+  } catch (e) { log('erro na porta serial: ' + e.message); }
+  estado();
+};
 let tarefa = '', parar = false;
 function estado() {
   const ok = conectado();
