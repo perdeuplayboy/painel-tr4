@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0d10">
+<meta name="robots" content="noindex">
+<title>Scanner OBD · Painel TR4</title>
+<link rel="icon" href="icons/icon-192.png">
+<style>
+  :root { --bg: #0b0d10; --panel: #161a20; --line: #2e333c; --txt: #ececec; --muted: #8a8f98; --accent: #ffb020; --ok: #3ad07a; --bad: #ff6b60; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; background: var(--bg); color: var(--txt); font: 16px/1.4 Roboto, "Segoe UI", system-ui, sans-serif; padding: 16px; max-width: 900px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 4px 0 12px; }
+  h1 span { color: var(--accent); }
+  .muted { color: var(--muted); font-size: 14px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; align-items: center; }
+  button { font: inherit; color: var(--txt); background: #1c2027; border: 1px solid var(--line); border-radius: 22px; padding: 10px 18px; cursor: pointer; }
+  button.main { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 600; }
+  button:disabled { opacity: .4; cursor: default; }
+  input { font: 15px ui-monospace, Consolas, monospace; color: var(--txt); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; width: 160px; }
+  .st { font-weight: 600; padding: 4px 12px; border-radius: 12px; background: var(--panel); }
+  .st.ok { color: var(--ok); } .st.bad { color: var(--bad); }
+  #log { width: 100%; height: 52vh; background: var(--panel); color: #cfd3da; border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: 13px/1.35 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow: auto; }
+  #prog { color: var(--accent); font-weight: 600; }
+</style>
+<script type="module" src="js/scanner.js"></script>
+</head>
+<body>
+  <h1>Scanner <span>OBD</span> · só leitura</h1>
+  <p class="muted">Feche o painel no G42 (ou desligue o Bluetooth dele) antes: o adaptador só aceita uma conexão. Ignição ligada, motor ligado de preferência.
+    Esta página só lê dados; comandos que apagam ou gravam algo na central são recusados.</p>
+  <div class="row">
+    <button id="btnCon" class="main">Conectar ao adaptador</button>
+    <span id="st" class="st">desconectado</span>
+    <span id="remoto" class="st">controle remoto: —</span>
+  </div>
+  <div class="row">
+    <button id="btnScan" disabled>Varredura completa</button>
+    <button id="btnGrava" disabled>Gravar velocidade</button>
+    <span id="prog"></span>
+  </div>
+  <div class="row">
+    <input id="cmd" placeholder="ex.: 010D" autocomplete="off" spellcheck="false">
+    <button id="btnCmd" disabled>Enviar</button>
+    <button id="btnBaixar">Baixar registro</button>
+  </div>
+  <div id="log"></div>
+</body>
+</html>
