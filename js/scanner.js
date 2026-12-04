@@ -52,8 +52,54 @@ $('btnBaixar').onclick = () => baixar(`obd-registro-${agora()}.txt`, linhas.join
 
 // ---------------------------------------------------------------------------
 // conexão: a mesma do painel, mas sem o laço de leitura (aqui quem manda são as tarefas e o controle remoto)
+const PERFIS = [
+  { service: 0xfff0, notify: 0xfff1, write: 0xfff2 },
+  { service: 0xffe0, notify: 0xffe1, write: 0xffe1 },
+  { service: 0x18f0, notify: 0x2af0, write: 0x2af1 },
+];
+const limite = (p, ms, oque) => Promise.race([p, sleep(ms).then(() => { throw new Error(`${oque}: sem resposta em ${ms / 1000} s`); })]);
 class Scanner extends ElmBleSource {
   loop() {}
+  // a mesma conexão do painel, mas com cada passo no registro e com limite de tempo (no Windows algum passo pode travar)
+  async open() {
+    this.state = State.CONNECTING; this.err = ''; this.ecuTried = false;
+    const dec = new TextDecoder();
+    try {
+      this.log('passo 1: conectando ao Bluetooth (GATT)…');
+      const server = await limite(this.device.gatt.connect(), 20000, 'conexão Bluetooth');
+      this.log('passo 2: Bluetooth conectado; procurando o serviço do adaptador…');
+      let rx = null, tx = null;
+      for (const p of PERFIS) {
+        try {
+          const svc = await limite(server.getPrimaryService(p.service), 8000, 'serviço ' + p.service.toString(16));
+          rx = await limite(svc.getCharacteristic(p.notify), 8000, 'leitura');
+          tx = await limite(svc.getCharacteristic(p.write), 8000, 'escrita');
+          this.log(`serviço ${p.service.toString(16)} encontrado (escrita: ${Object.entries(tx.properties).filter(([, v]) => v === true).map(([k]) => k).join(',') || '?'})`);
+          break;
+        } catch (e) { this.log(`   serviço ${p.service.toString(16)}: ${e.message}`); rx = tx = null; }
+      }
+      if (!rx || !tx) {
+        try { const todos = await limite(server.getPrimaryServices(), 8000, 'lista de serviços'); this.log('serviços que o adaptador mostra: ' + todos.map(s => s.uuid).join(' ')); }
+        catch (e) { this.log('lista de serviços: ' + e.message); }
+        throw new Error('serviço do adaptador não encontrado');
+      }
+      rx.addEventListener('characteristicvaluechanged', e => this.onData(dec.decode(e.target.value)));
+      this.log('passo 3: ligando o recebimento…');
+      await limite(rx.startNotifications(), 10000, 'recebimento');
+      this.tx = tx;
+      this.log('passo 4: falando com o adaptador (ATZ…)');
+      this.state = State.INIT;
+      if (!await this.initAdapter()) throw new Error('adaptador não respondeu aos comandos AT');
+      this.log('passo 5: procurando a central do motor (pode levar até 1 min)…');
+      this.state = await this.initEcu() ? State.CONNECTED : State.WAIT_ECU;
+      this.log(this.state === State.CONNECTED ? 'central do motor respondeu' : 'adaptador ok, mas a central não respondeu: ' + this.err);
+    } catch (e) {
+      this.state = State.ERROR; this.err = e.message;
+      this.log('erro: ' + e.message);
+      try { this.device.gatt.disconnect(); } catch {}
+      throw e;
+    }
+  }
   // escuta passiva (ATMA): o adaptador mostra tudo o que passa no fio, até receber qualquer caractere
   monitor(ms) {
     const run = async () => {
@@ -375,7 +421,7 @@ if (remoto) {
     if (m.event !== 'message') return;
     if (p.acao === 'parar') { parar = true; log('(remoto) parar'); return; }
     if (p.acao === 'estado') {
-      publica('estado', JSON.stringify({ conectado: conectado(), estado: elm.state, protocolo: limpa(elm.protocol || ''), tarefa, prog: $('prog').textContent, m22: pega('m22', null)?.i, descobertos: pega('descobertos', []).length, erro: elm.err }));
+      publica('estado', JSON.stringify({ conectado: conectado(), estado: elm.state, tela: $('st').textContent, protocolo: limpa(elm.protocol || ''), tarefa, prog: $('prog').textContent, m22: pega('m22', null)?.i, descobertos: pega('descobertos', []).length, erro: elm.err }));
       return;
     }
     if (p.acao === 'log') { publica('log', linhas.slice(-(p.n || 80)).join('\n')); return; }
