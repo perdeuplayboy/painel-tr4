@@ -328,7 +328,7 @@ export class Navigator {
     const rt = this.route;
     rt.missed ||= {};
     const ahead = rt.steps.map((s, i) => [s, i]).filter(([s]) => s.at > this.along + 40 && s.at < this.along + 2000 && !isTrivial(s) && s.type !== 'arrive').slice(0, 2);
-    const todo = ahead.find(([, i]) => !rt.missed[i]);
+    const todo = ahead.find(([, i]) => { const v = rt.missed[i]; return !v || (typeof v === "number" && Date.now() - v > 60000); });   // falhou: tenta de novo só depois de 1 min
     if (!todo) return;
     const [s, i] = todo;
     rt.missed[i] = true;
@@ -343,7 +343,7 @@ export class Navigator {
       const m = { ...n, alts: undefined }; rt.missed[i] = m;
       rt.alts = [...(rt.alts || []), m, ...n.alts.map(z => ({ ...z, alts: undefined }))].slice(-6);
       this.onRoute(this.dest, rt);
-    } catch (e) { rt.missed[i] = false; this.log('desvio: ' + e.message); } finally { this.altBusy = false; }
+    } catch (e) { rt.missed[i] = Date.now(); this.log('desvio: ' + e.message); } finally { this.altBusy = false; }
   }
 
   update(pos) {

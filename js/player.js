@@ -29,8 +29,8 @@ export class Player {
   start() {
     if (this.on) return;
     this.on = true;
-    const volta = this.prev && performance.now() - this.stopAt < 30000 && this.items().some(x => key(x) === key(this.prev));
-    this.next(volta ? this.prev : undefined);
+    const volta = this.prev && performance.now() - this.stopAt < 30000 && this.items().find(x => key(x) === key(this.prev));
+    this.next(volta || undefined);   // o item atual da lista (o antigo pode ter link de vídeo vencido)
   }
 
   // começa por um item escolhido (ex.: "ver" uma animação nas configurações)
