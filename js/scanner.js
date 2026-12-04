@@ -221,6 +221,8 @@ async function varredura() {
   await servico(L, 'identificação do fabricante (1A)', faixa('1A', 0, 0xFF));
   await servico(L, 'blocos do fabricante (21)', faixa('21', 0, 0xFF));
   await servico(L, 'manter (3E)', ['3E', '3E00', '3E01']);
+  // modo 22: só uma amostra (o inteiro são 65 mil números; se a central tiver o serviço, o modo pesquisa do painel faz o resto)
+  await servico(L, 'modo 22 (amostra)', [...faixa('2200', 0, 0x1F), ...faixa('2201', 0, 0x0F), ...faixa('22F1', 0x80, 0x9F), ...faixa('2210', 0, 0x0F)]);
   L.fim();
   prog('varredura pronta');
 }
@@ -243,7 +245,7 @@ async function escuta() {
 // (ou pelos endereços do CAN, se o carro for CAN). Leva de 30 min a 1h30; dá para parar e retomar.
 const PRIMEIRO = [0x10, 0x11, 0x12, 0x17, 0x18, 0x19, 0x1A, 0x20, 0x28, 0x29, 0x2A, 0x33, 0x40, 0x41, 0x50, 0x58, 0x60, 0x6A, 0x71, 0x72];
 async function restaura() { await envia('ATZ', 4000); await elm.initAdapter(); if (await elm.initEcu()) elm.state = State.CONNECTED; }
-async function centrais() {
+async function centrais(principais = false) {
   const L = lote('centrais');
   const dpn = (await envia('ATDPN')).r, can = /A?[6-9]\s*$/i.test(dpn);
   L.add(`# protocolo da central do motor: ${dpn} (${can ? 'CAN' : 'linha K'})`);
@@ -262,8 +264,8 @@ async function centrais() {
       if (tipo(x.r) === 'ok' || /^7F/.test(x.r.replace(/\s/g, '').slice(3))) await achou(`CAN ${id.toString(16)} (${x.r})`);
     }
   } else {
-    const feitos = pega('centrais', []);
-    const ordem = [...PRIMEIRO, ...Array.from({ length: 256 }, (_, n) => n).filter(n => !PRIMEIRO.includes(n) && n !== 0xF1)];
+    const feitos = principais ? [] : pega('centrais', []);
+    const ordem = principais ? PRIMEIRO : [...PRIMEIRO, ...Array.from({ length: 256 }, (_, n) => n).filter(n => !PRIMEIRO.includes(n) && n !== 0xF1)];
     for (const [k, a] of ordem.entries()) {
       if (parar) break;
       if (feitos.includes(a)) continue;
@@ -280,9 +282,9 @@ async function centrais() {
         if (/OK/i.test(x.r) && !/ERROR/i.test(x.r)) await achou(`endereço ${ad} pelo protocolo ${sp}`);
         else if (x.r === '?') { L.add(`# o adaptador não aceita ${init} no protocolo ${sp}`); }
       }
-      feitos.push(a); guarda('centrais', feitos);
+      feitos.push(a); if (!principais) guarda('centrais', feitos);
     }
-    if (!parar) guarda('centrais', []);                              // terminou: a próxima vez começa do zero
+    if (!parar && !principais) guarda('centrais', []);                              // terminou: a próxima vez começa do zero
   }
   await restaura();
   L.fim(); prog('procura de centrais pronta');
@@ -335,9 +337,11 @@ async function grava(tudo) {
 }
 
 const TAREFAS = {
+  sessao: ['Sessão curta (~20 min): varredura, escuta e centrais principais', async () => { await varredura(); if (!parar) await escuta(); if (!parar) await centrais(true); }],
   varredura: ['Varredura completa (~10 min)', varredura],
   escuta: ['Escuta passiva (1 min)', escuta],
-  centrais: ['Outras centrais (até 1h30)', centrais],
+  centraisprincipais: ['Centrais principais (~5 min)', () => centrais(true)],
+  centrais: ['Todas as centrais (até 1h30)', () => centrais(false)],
   modo22: ['Modo 22 inteiro (horas)', modo22],
   gravar: ['Gravar velocidade (andando)', () => grava(false)],
   gravartudo: ['Gravar tudo o que respondeu (andando)', () => grava(true)],

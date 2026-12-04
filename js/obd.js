@@ -402,6 +402,10 @@ export class ElmBleSource {
   async readPid(pid, key, conv, minBytes = 1) {
     const r = await this.cmd('01' + hex2(pid), 1000);
     if (pid === 0x0d) this.speedRaw = r.replace(/\s+/g, ' ');          // para o registro, se a velocidade vier estranha
+    if (pid === 0x0d || pid === 0x0c || pid === 0x11 || pid === 0x04) {   // as últimas respostas cruas (gravação de quando a velocidade zera)
+      (this.hist ||= []).push([Date.now(), hex2(pid), r.replace(/\s+/g, ' ')]);
+      if (this.hist.length > 120) this.hist.shift();
+    }
     const b = parse(r, pid);
     if (b && b.length >= minBytes) { this.d[key] = conv(b); return true; }
     if (/NO DATA|UNABLE|STOPPED|7F01|ERROR/.test(r)) this.d[key] = NaN;
@@ -475,7 +479,7 @@ export class ElmBleSource {
     if (this.running) return;
     this.running = true;
     const gen = this.gen || 0;
-    let lastSlow = 0, lastEcuTry = performance.now();
+    let lastSlow = 0, lastEcuTry = performance.now(), lastPesq = performance.now();
     const d = this.d;
     while (this.running && gen === (this.gen || 0) && this.device?.gatt.connected) {
       try {
@@ -509,6 +513,10 @@ export class ElmBleSource {
         }
 
         if (now - lastSlow >= 1000) { lastSlow = now; await this.slowStep(); }
+        if (this.pesquisa && now - lastPesq >= 2000) {                   // modo pesquisa: uma pergunta de descoberta a cada ~2 s
+          lastPesq = now;
+          try { await this.pesquisa.passo(this); } catch (e) { this.log('pesquisa: ' + e.message); }
+        }
         d.updatedAt = Date.now();
       } catch (e) {
         this.log('erro no ciclo: ' + e.message);

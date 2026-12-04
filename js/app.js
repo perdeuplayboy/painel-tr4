@@ -7,6 +7,7 @@ import { Spotify } from './spotify.js';
 import { Player } from './player.js';
 import { ANIMS, ANIM_NAMES } from './anims.js';
 import { TELA } from './cenas.js';
+import { Pesquisa } from './pesquisa.js';
 
 const $ = id => document.getElementById(id);
 const S = loadSettings();
@@ -136,10 +137,49 @@ function log(msg) {
   if (!$('settings').hidden) { $('log').textContent = logLines.join('\n'); $('log').scrollTop = 1e9; }
 }
 
+// Modo pesquisa (descobrir o que mais a central responde) e gravação de quando a velocidade do OBD zera andando.
+// Liga abrindo o painel uma vez com ?pesquisa=<canal> (desliga com ?pesquisa=off). O que for achado vai ao Claude
+// pelo ntfy, no canal <canal>-res; sem internet, fica guardado e vai depois.
+{
+  const p = new URLSearchParams(location.search).get('pesquisa');
+  if (p === 'off') { localStorage.removeItem('tr4.pesquisaCanal'); localStorage.removeItem('tr4.pesquisa'); }
+  else if (/^[A-Za-z0-9_-]{12,64}$/.test(p || '')) localStorage.setItem('tr4.pesquisaCanal', p);
+  if (p) { const u = new URL(location.href); u.searchParams.delete('pesquisa'); history.replaceState(null, '', u); }
+}
+const pesqCanal = localStorage.getItem('tr4.pesquisaCanal') || '';
+const FILA = 'tr4.pesquisa.fila';
+function paraClaude(titulo, corpo) {
+  if (!pesqCanal) return;
+  let f = []; try { f = JSON.parse(localStorage.getItem(FILA)) || []; } catch {}
+  f.push({ titulo, corpo, at: Date.now() });
+  while (f.length > 1 && JSON.stringify(f).length > 400000) f.shift();   // sem internet por muito tempo: os mais velhos saem
+  try { localStorage.setItem(FILA, JSON.stringify(f)); } catch {}
+  enviaFila();
+}
+let enviando = false;
+async function enviaFila() {
+  if (!pesqCanal || enviando || navigator.onLine === false) return;
+  enviando = true;
+  try {
+    for (;;) {
+      let f = []; try { f = JSON.parse(localStorage.getItem(FILA)) || []; } catch {}
+      if (!f.length) break;
+      const { titulo, corpo } = f[0];
+      const r = await fetch(`https://ntfy.sh/${pesqCanal}-res`, { method: 'POST', body: corpo, signal: AbortSignal.timeout(20000),
+        headers: { Title: titulo, ...(corpo.length > 3500 ? { Filename: titulo + '.txt' } : {}) } });
+      if (!r.ok) break;
+      f = JSON.parse(localStorage.getItem(FILA)) || []; f.shift(); localStorage.setItem(FILA, JSON.stringify(f));
+    }
+  } catch {} finally { enviando = false; }
+}
+if (pesqCanal) { setInterval(enviaFila, 60000); addEventListener('online', enviaFila); }
+const pesquisa = pesqCanal ? new Pesquisa(paraClaude, log) : null;
+
 function startSource() {
   src?.stop();
   src = S.source === 'sim' ? new MockSource() : new ElmBleSource(log);
-  log(`fonte: ${src.name}`);
+  if (pesquisa && S.source === 'obd') src.pesquisa = pesquisa;
+  log(`fonte: ${src.name}${src.pesquisa ? ' (modo pesquisa ligado)' : ''}`);
   if (S.source === 'obd') autoConnect(src);
 }
 
@@ -770,6 +810,20 @@ let lastTick = performance.now();
 let wasRunning = false;
 let lowBattSince = null, tiltSince = null, milWasOn = false;
 let speedLogs = 0, speedLogAt = -1e9;
+// velocidade do OBD zerou com o GPS mostrando o carro andando: guarda as respostas cruas de antes e de depois
+// (velocidade, rotação, acelerador, carga) para achar a causa. No máximo uma a cada 45 s e 30 por vez que o app abre.
+let velEventos = 0, velEventoAt = 0;
+function gravaVelZerou(gpsV, d) {
+  if (velEventos >= 30 || Date.now() - velEventoAt < 45000 || !src.hist) return;
+  velEventos++; const t = velEventoAt = Date.now(), s = src;
+  const cab = `# velocidade do OBD ${isNum(d.speedKmh) ? Math.round(d.speedKmh) : 'vazia'} com GPS ${Math.round(gpsV)} km/h, rpm ${Math.round(d.rpm)}, acelerador ${isNum(d.throttlePct) ? Math.round(d.throttlePct) : '-'}% (${new Date(t).toLocaleString('pt-BR')})`;
+  const fmt = h => `${((h[0] - t) / 1000).toFixed(2).padStart(7)} s  01${h[1]}  ${h[2]}`;
+  setTimeout(() => {                                                  // espera uns segundos para pegar também o depois
+    const linhas = (s.hist || []).filter(h => h[0] > t - 12000).map(fmt);
+    paraClaude('velocidade-zerou', `${cab}\n# tempo relativo ao momento em que zerou · pedido · resposta crua\n${linhas.join('\n')}`);
+    log(`gravado: velocidade do OBD zerou andando (${velEventos}/30)`);
+  }, 5000);
+}
 const volts = [];                       // [tempo, tensão] dos últimos 10 s com motor parado
 let restV = NaN;
 
@@ -784,6 +838,7 @@ function tick() {
   // A ECU às vezes manda 0 km/h (ou nada) com o carro andando, ao tirar o pé do acelerador:
   // com o motor girando e o GPS mostrando movimento, vale a velocidade do GPS (também para o hodômetro)
   const gpsV = Date.now() - gps.at < 5000 && isNum(gps.speed) ? gps.speed : NaN;
+  if (pesqCanal && fresh && S.source === 'obd' && !(d.speedKmh >= 3) && gpsV > 10) gravaVelZerou(gpsV, d);
   if (fresh && S.source === 'obd' && !(d.speedKmh >= 3) && d.rpm > 1100 && gpsV > 10) {
     if (speedLogs < 5 && now - speedLogAt > 30000) {
       speedLogs++; speedLogAt = now;
