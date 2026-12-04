@@ -89,9 +89,18 @@ $('btnCon').onclick = async () => {
   try {
     const dev = await elm.pick();
     log('adaptador escolhido: ' + (dev.name || dev.id));
-    await elm.connect(dev);
-    log(`pronto: estado=${elm.state} protocolo=${limpa(elm.protocol || '?')}`);
-  } catch (e) { log('não conectou: ' + e.message); }
+    // no Chrome do Windows, conectar num adaptador dormindo fica esperando para sempre: desiste em 20 s e tenta de novo
+    for (let n = 1; n <= 20; n++) {
+      $('st').textContent = `conectando (tentativa ${n})…`;
+      const p = elm.connect(dev).then(() => 'ok', e => 'erro: ' + e.message);
+      let r = await Promise.race([p, (async () => { for (let i = 0; i < 40; i++) { await sleep(500); if (dev.gatt.connected) return null; } return 'tempo'; })()]);
+      if (r === null) r = await p;                                     // o Bluetooth conectou: espera o adaptador e a central
+      if (r === 'ok') { log(`pronto: estado=${elm.state} protocolo=${limpa(elm.protocol || '?')}`); break; }
+      log(`tentativa ${n}: ${r === 'tempo' ? 'o adaptador não respondeu em 20 s' : r}. Aperte o botão do adaptador; tento de novo.`);
+      elm.wantConnected = false;
+      try { dev.gatt.disconnect(); } catch {}
+      await sleep(2000);
+    }
   estado();
 };
 
