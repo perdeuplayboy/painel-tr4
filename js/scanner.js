@@ -101,6 +101,7 @@ $('btnCon').onclick = async () => {
       try { dev.gatt.disconnect(); } catch {}
       await sleep(2000);
     }
+  } catch (e) { log('não conectou: ' + e.message); }
   estado();
 };
 
