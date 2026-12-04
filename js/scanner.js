@@ -368,6 +368,7 @@ if (remoto) {
       publica('estado', JSON.stringify({ conectado: conectado(), estado: elm.state, protocolo: limpa(elm.protocol || ''), tarefa, prog: $('prog').textContent, m22: pega('m22', null)?.i, descobertos: pega('descobertos', []).length, erro: elm.err }));
       return;
     }
+    if (p.acao === 'log') { publica('log', linhas.slice(-(p.n || 80)).join('\n')); return; }
     if (p.acao === 'zerar' && !tarefa) { for (const k of ['m22', 'centrais', 'descobertos']) localStorage.removeItem('scan.' + k); log('(remoto) progresso zerado'); return; }
     if (TAREFAS[p.acao]) { roda(TAREFAS[p.acao][0], TAREFAS[p.acao][1]); return; }
     const lista = Array.isArray(p.lista) ? p.lista.slice(0, 500) : p.c ? [p.c] : [];
