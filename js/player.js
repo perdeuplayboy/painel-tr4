@@ -6,7 +6,7 @@ import { TELA } from './cenas.js';
 const BAG = 'tr4.baralho';                                            // o que ainda falta passar nesta rodada
 const FALHA_MS = 3 * 60000;                                           // cena que pulou por falta de dados fica de lado esse tempo
 const falhou = new Map();                                             // chave → quando pulou (vale para o standby e a página Vídeos)
-const key = it => `${it.kind}|${it.anim || it.url}`;
+const key = it => `${it.kind}|${it.anim || it.id || it.url}`;     // vídeos pelo id guardado (o endereço blob: muda a cada vez que o app abre)
 const recente = k => Date.now() - (falhou.get(k) || 0) < FALHA_MS;
 
 export class Player {
@@ -20,7 +20,7 @@ export class Player {
     this.canvas = document.createElement('canvas');
     for (const el of [this.canvas, this.img, this.video]) { el.className = 'media'; el.hidden = true; box.prepend(el); }
     this.video.addEventListener('ended', () => this.next());
-    this.video.addEventListener('error', () => { if (this.on && this.cur?.kind === 'video') setTimeout(() => this.next(), 500); });
+    this.video.addEventListener('error', () => { if (this.on && this.cur?.kind === 'video') { clearTimeout(this.timer); this.timer = setTimeout(() => this.next(), 500); } });
   }
 
   get empty() { return !this.items().length; }
@@ -81,7 +81,7 @@ export class Player {
   }
 
   sorteia(list) {
-    const same = (a, b) => !!a && !!b && a.kind === b.kind && a.anim === b.anim && a.url === b.url;
+    const same = (a, b) => !!a && !!b && key(a) === key(b);
     let i = this.up && !recente(key(this.up)) ? list.findIndex(x => same(x, this.up)) : -1;           // o que já tinha sido sorteado como o próximo
     if (i < 0 || (i === this.last && list.length > 1)) i = this.pick(list, this.last);
     this.last = i;
@@ -93,7 +93,7 @@ export class Player {
     this.clear();
     const list = this.items();
     if (!chosen && !list.length) { this.cur = null; return; }
-    const same = (a, b) => !!a && !!b && a.kind === b.kind && a.anim === b.anim && a.url === b.url;
+    const same = (a, b) => !!a && !!b && key(a) === key(b);
     const it = this.cur = chosen || this.sorteia(list);
     // já sorteia o seguinte e pede o que ele precisa da internet, para ele abrir pronto quando chegar a vez
     // (com um item escolhido, o próximo sorteado continua o mesmo, se já tinha um)
@@ -104,7 +104,9 @@ export class Player {
       this.video.muted = !this.opts.sound?.();                          // som dos vídeos: botão no standby
       this.video.volume = this.opts.volume?.() ?? 1;
       this.video.src = it.url;
-      this.video.play().catch(() => {});
+      // sem toque na tela o Chrome pode bloquear vídeo com som: toca mudo em vez de ficar parado
+      this.video.play().catch(() => { if (this.cur === it && !this.video.muted) { this.video.muted = true; this.video.play().catch(() => {}); } });
+      this.timer = setTimeout(() => this.next(), 40 * 60000);        // garantia, se o vídeo travar sem acabar
       return;
     }
     if (it.kind === 'image') { this.img.hidden = false; this.img.src = it.url; }
@@ -118,6 +120,11 @@ export class Player {
     const it = this.cur;
     if (it?.kind === 'anim' && performance.now() - this.t0 < 4000) {
       const k = key(it);
+      if (recente(k)) {                                               // já tinha falhado e voltou (não sobrou outra): espera em vez de piscar
+        cancelAnimationFrame(this.raf); clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.next(), 5000);
+        return;
+      }
       falhou.set(k, Date.now());
       try {                                                           // volta para o baralho, para passar mais tarde nesta rodada
         const bag = JSON.parse(localStorage.getItem(BAG) || '[]');

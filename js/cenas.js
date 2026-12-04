@@ -3,6 +3,15 @@
 // e guarda o próprio estado; quando o tempo volta a zero, começa de novo.
 
 const TAU = Math.PI * 2, RAD = Math.PI / 180;
+
+// Download com descanso: se a busca falhou (o .at do estado não mudou), só tenta de novo depois de `ms`.
+// Sem isso a cena pedia de novo a cada quadro (umas 30 vezes por segundo) enquanto a internet não voltava.
+export const comDescanso = (S, fn, ms = 90000) => async (...a) => {
+  if (Date.now() - (S.falhaAt || 0) < ms) return;
+  const at = S.at;
+  try { await fn(...a); } finally { S.falhaAt = S.at === at ? Date.now() : 0; }
+};
+
 export const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const ease = p => (p = clamp(p), p * p * (3 - 2 * p));
 export const HUD = '#d8f6ff';
@@ -220,7 +229,7 @@ async function loadRegion(p) {
     RG.grid = H; RG.km = span * 40075 * Math.cos(la) / n;
     keep(regionKey(p), { h: Array.from(H), km: RG.km });
     placeName(p);
-  } catch { RG.failed = true; }
+  } catch { RG.failed = Date.now(); }
   RG.loading = false;
 }
 // nome do lugar (bairro e cidade) pelo OpenStreetMap, uma vez por lugar; fica guardado junto do relevo
@@ -237,11 +246,12 @@ async function placeName(p) {
 let RS = null;
 function regiaoPrep() {                                            // também chamada antes de a cena entrar, para ela já abrir pronta
   const p = here(), key = regionKey(p);
+  if (RG.key === key && !RG.grid && RG.failed && Date.now() - RG.failed > 3 * 60000) RG.key = '';   // falhou: tenta de novo depois de 3 min
   if (RG.key !== key) {
     RG.key = key; RG.failed = false; RG.grid = null; RG.nome = null;
     const c = load(key, null);
     if (c?.h?.length === RG.S * RG.S) { RG.grid = Int16Array.from(c.h); RG.km = c.km; RG.nome = c.nome || null; if (!RG.nome && navigator.onLine !== false) placeName(p); }
-    else if (navigator.onLine !== false) loadRegion(p); else RG.failed = true;
+    else if (navigator.onLine !== false) loadRegion(p); else RG.failed = Date.now();
   }
 }
 export function regiao(ctx, w, h, t, color) {
@@ -305,7 +315,7 @@ export function regiao(ctx, w, h, t, color) {
 // PREVISÃO DO TEMPO: as próximas 12 horas em cena (Open-Meteo, o mesmo do painel): céu de cada hora,
 // sol ou lua, nuvens pela cobertura, chuva pela chance, relâmpago em tempestade e a linha da temperatura.
 const FC = { data: null, loading: false, at: 0 };
-async function loadForecast() {
+async function loadForecast0() {
   const p = here(); FC.loading = true;
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${p.lat.toFixed(2)}&longitude=${p.lon.toFixed(2)}` +
@@ -317,6 +327,7 @@ async function loadForecast() {
   } catch {}
   FC.loading = false;
 }
+const loadForecast = comDescanso(FC, loadForecast0, 90000);
 let FS = null;
 function previsaoPrep() {
   if (!FC.data) { const c = load('previsao', null); if (c) { FC.data = c.data; FC.at = c.at; } }

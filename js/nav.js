@@ -359,8 +359,14 @@ export class Navigator {
         const all = nearest(rt, p, 0, rt.xy.length);
         if (all.d < best.d - 10) best = all;
       }
-      const moving = pos.speed > 4, canRe = !this.busy && now - (this.lastReroute || 0) > 12000;
-      const reroute = () => { this.lastReroute = now; this.offSince = this.backSince = null; this.speak('Recalculando'); this.go(this.dest, pos, true); };
+      // se a última tentativa não trouxe rota nova (sem internet), espera mais e não repete a voz toda hora
+      const falhou = this.reRota0 === rt, canRe = !this.busy && navigator.onLine !== false && now - (this.lastReroute || 0) > (falhou ? 45000 : 12000);
+      const moving = pos.speed > 4;
+      const reroute = () => {
+        this.lastReroute = now; this.offSince = this.backSince = null; this.reRota0 = rt;
+        if (!falhou || now - (this.disseRecalc || 0) > 60000) { this.disseRecalc = now; this.speak('Recalculando'); }
+        this.go(this.dest, pos, true);
+      };
       // saiu da rota para uma alternativa que já estava baixada: troca na hora, sem esperar a internet
       const alt = best.d > 30 && moving && this.altHere(pos);
       if (alt) {

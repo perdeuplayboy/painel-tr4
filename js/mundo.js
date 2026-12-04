@@ -2,7 +2,7 @@
 // satélites passando sobre o carro agora (órbitas do CelesTrak), terremotos das últimas 24 horas num globo (USGS)
 // e a Terra com o dia e a noite deste instante (mapa do Natural Earth), mais os aviões em volta (ADS-B, por um
 // intermediário no Cloudflare). Sem dados, a cena termina na hora.
-import { here, load, keep, hudText, skyAt, ST, HUD, rng, clamp, ease, coluna, encher, TELA, LER, CIDADE, SEM_CIDADE, livre } from './cenas.js';
+import { here, comDescanso, load, keep, hudText, skyAt, ST, HUD, rng, clamp, ease, coluna, encher, TELA, LER, CIDADE, SEM_CIDADE, livre } from './cenas.js';
 
 const TAU = Math.PI * 2, RAD = Math.PI / 180, RE = 6378.137;
 const days = ms => ms / 86400000 + 2440587.5 - 2451545.0;          // dias desde o ano 2000 ao meio-dia (J2000)
@@ -65,13 +65,14 @@ function decodeWorld(tj) {
   return { land, borders, grid };
 }
 function world() {
+  if (WM.failed && Date.now() - WM.failed > 3 * 60000) WM.failed = false;   // falhou: tenta de novo depois de 3 min
   if (WM.data || WM.loading || WM.failed) return WM.data;
   const c = load('mundo', null);
   if (c?.arcs) { try { WM.data = decodeWorld(c); return WM.data; } catch {} }
-  if (!online()) { WM.failed = true; return null; }
+  if (!online()) { WM.failed = Date.now(); return null; }
   WM.loading = true;
   fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json', { signal: AbortSignal.timeout(20000) }).then(r => r.json())
-    .then(tj => { WM.data = decodeWorld(tj); keep('mundo', tj); }).catch(() => { WM.failed = true; }).finally(() => { WM.loading = false; });
+    .then(tj => { WM.data = decodeWorld(tj); keep('mundo', tj); }).catch(() => { WM.failed = Date.now(); }).finally(() => { WM.loading = false; });
   return null;
 }
 
@@ -120,7 +121,7 @@ function nextPass(s, from, lat, lon) {                              // próxima 
   }
   return null;
 }
-async function loadSats() {
+async function loadSats0() {
   SAT.loading = true;
   try {
     const get = g => fetch(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${g}&FORMAT=json`, { signal: AbortSignal.timeout(20000) }).then(r => r.json());
@@ -134,6 +135,7 @@ async function loadSats() {
   } catch {}
   SAT.loading = false;
 }
+const loadSats = comDescanso(SAT, loadSats0, 120000);
 let SS = null;
 function satPrep() {                                               // também chamada antes de a cena entrar, para ela já abrir pronta
   if (!SAT.list) { const c = load('satelites', null); if (c?.raw?.length) { SAT.list = c.raw.map(orbit); SAT.at = c.at; } }
@@ -265,7 +267,7 @@ function lugarPt(place) {
   return PT[s] || (of && PT[of[1]]) || s;
 }
 const agoTxt = ms => { const m = Math.max(1, Math.round((Date.now() - ms) / 60000)); return m < 60 ? `há ${m} min` : `há ${Math.round(m / 60)} h`; };
-async function loadQuakes() {
+async function loadQuakes0() {
   EQ.loading = true;
   try {
     const j = await (await fetch('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson', { signal: AbortSignal.timeout(15000) })).json();
@@ -275,6 +277,7 @@ async function loadQuakes() {
   } catch {}
   EQ.loading = false;
 }
+const loadQuakes = comDescanso(EQ, loadQuakes0, 90000);
 let MASK = null;
 const GL = { S: 0 };
 function landMask(W) {                                              // mapa-múndi de meio em meio grau: 1 = terra, 0 = mar
@@ -591,10 +594,12 @@ function predict(a, ms) {                                           // onde o av
   const km = a.gs * 1.852 * clamp((ms - a.at) / 3600000, 0, 60 / 3600), tr = a.trk * RAD;
   return [a.lat + km * Math.cos(tr) / 110.57, a.lon + km * Math.sin(tr) / (111.32 * Math.cos(a.lat * RAD))];
 }
-async function loadPlanes(p) {
+async function loadPlanes0(p) {
   AV.loading = true;
   try {
-    const j = await (await fetch(`${avUrl()}?lat=${p.lat.toFixed(3)}&lon=${p.lon.toFixed(3)}&r=80`, { signal: AbortSignal.timeout(10000) })).json();
+    const r = await fetch(`${avUrl()}?lat=${p.lat.toFixed(3)}&lon=${p.lon.toFixed(3)}&r=80`, { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error(r.status);                         // erro do intermediário não vira "nenhum avião"
+    const j = await r.json();
     const now = Date.now(), old = new Map(AV.list.map(a => [a.hex, a]));
     AV.list = (j.ac || j.aircraft || []).filter(a => Number.isFinite(a.lat) && Number.isFinite(a.lon) && (a.seen_pos ?? 0) < 60).map(a => {
       const ground = a.alt_baro === 'ground', prev = old.get(a.hex);
@@ -607,6 +612,7 @@ async function loadPlanes(p) {
   } catch { AV.fail++; }
   AV.loading = false;
 }
+const loadPlanes = comDescanso(AV, loadPlanes0, 30000);
 function route(cs) {                                                // de onde vem e para onde vai (fica guardado por 3 dias)
   if (!AV.routes) AV.routes = load('rotas', {});
   if (!cs || !/^[A-Z]{3}\d/.test(cs)) return null;                  // só voos de companhia (GLO1234), não prefixos de avião

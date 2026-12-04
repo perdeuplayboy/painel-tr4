@@ -1,6 +1,6 @@
 // Guarda o app no celular para funcionar sem internet (trilha, garagem).
 // Ao mudar qualquer arquivo do app, suba a versão para o celular baixar de novo.
-const VERSION = 'painel-tr4-v107';
+const VERSION = 'painel-tr4-v108';
 const TILES = 'painel-tr4-mapa';          // pedaços do mapa já vistos (sobrevive às versões)
 const FILES = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
@@ -24,12 +24,24 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method === 'GET' && url.hostname === 'tile.openstreetmap.org') { e.respondWith(tile(e.request)); return; }
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  e.respondWith(
-    fetch(e.request, { cache: 'no-cache' })                          // confere com o site (não usa a cópia velha de 10 min)
-      .then(r => { const copy = r.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); return r; })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }))
-  );
+  e.respondWith(pagina(e.request));
 });
+
+// Rede primeiro, mas sem travar o painel: se a rede falhar, der erro (503 etc.) ou demorar mais de 4 s, usa a cópia
+// guardada (quando tem); só guarda resposta boa, para um erro não apagar a cópia que funciona.
+async function pagina(req) {
+  const cached = caches.match(req, { ignoreSearch: true });
+  const net = fetch(req, { cache: 'no-cache' }).then(r => {          // confere com o site (não usa a cópia velha de 10 min)
+    if (r.ok && r.type === 'basic') { const copy = r.clone(); caches.open(VERSION).then(c => c.put(req, copy)).catch(() => {}); }
+    return r;
+  });
+  net.catch(() => {});
+  const r = await Promise.race([net, new Promise(res => setTimeout(() => res(null), 4000))]).catch(() => null);
+  if (r?.ok) return r;
+  const c = await cached;
+  if (c) return c;
+  return r || net;                                                   // sem cópia: espera a rede (ou devolve o erro dela)
+}
 
 // Mapa: usa o que já baixou (funciona sem sinal onde você já passou) e guarda até ~4000 pedaços
 let puts = 0;
@@ -39,7 +51,7 @@ async function tile(req) {
   if (hit) return hit;
   const r = await fetch(req);
   if (r.ok) {
-    await cache.put(req, r.clone());
+    try { await cache.put(req, r.clone()); } catch {}               // memória cheia: o mapa ainda aparece
     if (++puts % 200 === 0) {
       const keys = await cache.keys();
       for (const k of keys.slice(0, Math.max(0, keys.length - 4000))) await cache.delete(k);

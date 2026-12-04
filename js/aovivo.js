@@ -2,7 +2,7 @@
 // radar de chuva (RainViewer), vento agora (Open-Meteo), qualidade do ar (Open-Meteo) e a Lua de hoje com os
 // próximos eventos do céu (foto da NASA; eclipses, superluas e chuvas de meteoros calculados aqui, pelo Meeus).
 // O que baixa fica guardado; sem dados, a cena termina na hora.
-import { here, load, keep, hudText, HUD, rng, clamp, coluna, encher, TELA, LER, CIDADE, SEM_CIDADE } from './cenas.js';
+import { here, comDescanso, load, keep, hudText, HUD, rng, clamp, coluna, encher, TELA, LER, CIDADE, SEM_CIDADE } from './cenas.js';
 import { world, cities, kmBetween, sunEq, moonEq, altOf, wrap, hhmm, online, fmtN, say } from './mundo.js';
 
 const TAU = Math.PI * 2, RAD = Math.PI / 180;
@@ -54,7 +54,7 @@ function fundoMapa(ctx, w, h, p, M, color, taken, alpha = 1) {
 // RADAR DE CHUVA: a chuva das últimas 2 horas andando sobre o mapa da região, quadro a quadro de 10 em 10 minutos
 // (radares do RainViewer), e no fim o agora. Diz se está chovendo aí ou a que distância está a chuva mais perto.
 const RV = { host: '', frames: null, at: 0, loading: false, img: new Map(), near: null, nearAt: '' };
-async function loadRadar() {
+async function loadRadar0() {
   RV.loading = true;
   try {
     const j = await (await fetch('https://api.rainviewer.com/public/weather-maps.json', { signal: AbortSignal.timeout(12000) })).json();
@@ -62,6 +62,7 @@ async function loadRadar() {
   } catch {}
   RV.loading = false;
 }
+const loadRadar = comDescanso(RV, loadRadar0, 90000);
 function radarImg(url) {
   let im = RV.img.get(url);
   if (!im) {
@@ -148,7 +149,7 @@ export function chuva(ctx, w, h, t, color) {
 // VENTO AGORA: milhares de partículas levadas pelo vento de verdade, medido agora em 35 pontos da região (Open-Meteo).
 // Mais rápido e mais amarelo onde venta mais.
 const VT = { key: '', g: null, at: 0, loading: false };
-async function loadWind(p, key) {
+async function loadWind0(p, key) {
   VT.loading = true;
   try {
     const las = [], los = [], ny = 5, nx = 7, la0 = p.lat - 0.5, lo0 = p.lon - 1.5;
@@ -161,6 +162,7 @@ async function loadWind(p, key) {
   } catch {}
   VT.loading = false;
 }
+const loadWind = comDescanso(VT, loadWind0, 90000);
 function windAt(g, la, lo) {                                        // vento (km/h, leste e norte) num ponto, entre as medições
   const fj = clamp((la - g.la0) / g.dla, 0, g.ny - 1.001), fi = clamp((lo - g.lo0) / g.dlo, 0, g.nx - 1.001), j = fj | 0, i = fi | 0, a = fj - j, b = fi - i;
   const at = (arr, jj, ii) => arr[jj * g.nx + ii], mix = arr => (at(arr, j, i) * (1 - b) + at(arr, j, i + 1) * b) * (1 - a) + (at(arr, j + 1, i) * (1 - b) + at(arr, j + 1, i + 1) * b) * a;
@@ -222,7 +224,7 @@ export function vento(ctx, w, h, t, color) {
 const AQ = { key: '', d: null, at: 0, loading: false };
 const AQI = [[50, 'bom', '#5fd36b'], [100, 'moderado', '#f2d84a'], [150, 'ruim para quem é sensível', '#f29a3a'], [200, 'ruim', '#e8503a'], [300, 'muito ruim', '#a35bd6'], [1e9, 'péssimo', '#8a3b2c']];
 const UVN = [[3, 'baixo'], [6, 'moderado'], [8, 'alto'], [11, 'muito alto'], [99, 'extremo']];
-async function loadAir(p, key) {
+async function loadAir0(p, key) {
   AQ.loading = true;
   try {
     const url = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${p.lat.toFixed(2)}&longitude=${p.lon.toFixed(2)}` +
@@ -234,6 +236,7 @@ async function loadAir(p, key) {
   } catch {}
   AQ.loading = false;
 }
+const loadAir = comDescanso(AQ, loadAir0, 90000);
 let AS = null;
 function arPrep() {
   const p = here(), key = `${p.lat.toFixed(1)},${p.lon.toFixed(1)}`;

@@ -192,13 +192,13 @@ export class ElmBleSource {
     this.onDisconnect = () => {
       this.log('conexão Bluetooth caiu');
       this.state = State.ERROR; this.err = 'conexão caiu';
-      this.running = false;
+      this.running = false; this.gen = (this.gen || 0) + 1;          // o laço antigo para (não roda dois juntos)
       if (this.wantConnected) setTimeout(() => this.reconnect(), 3000);
     };
   }
   get name() { return 'ELM327 BLE'; }
   static available() { return !!navigator.bluetooth; }
-  stop() { this.wantConnected = false; this.running = false; try { this.device?.gatt.disconnect(); } catch {} }
+  stop() { this.wantConnected = false; this.running = false; this.gen = (this.gen || 0) + 1; try { this.device?.gatt.disconnect(); } catch {} }
 
   // Precisa de um toque do usuário (exigência do Chrome).
   async pick() {
@@ -302,10 +302,16 @@ export class ElmBleSource {
   // Envia um comando e espera o prompt '>'. Comandos são enfileirados.
   cmd(c, timeout = 1500) {
     const run = async () => {
+      // o comando anterior estourou o tempo: espera o resto da resposta dele chegar antes de mandar outro,
+      // senão cada comando passa a receber a resposta do anterior
+      if (this.atrasado) {
+        this.atrasado = false;
+        if (!this.rxBuf.includes('>')) await new Promise(res => { this.waiter = res; setTimeout(() => { if (this.waiter === res) { this.waiter = null; res(); } }, 1500); });
+      }
       this.rxBuf = '';
       const done = new Promise(res => {
         this.waiter = res;
-        setTimeout(() => { if (this.waiter === res) { this.waiter = null; res(); } }, timeout);
+        setTimeout(() => { if (this.waiter === res) { this.waiter = null; this.atrasado = true; res(); } }, timeout);
       });
       await this.write(c + '\r');
       await done;
@@ -319,6 +325,7 @@ export class ElmBleSource {
   // espera o resto da resposta do comando anterior (o '>'), sem enviar nada
   listen(timeout) {
     const run = async () => {
+      this.atrasado = false;
       if (!this.rxBuf.includes('>')) {
         await new Promise(res => {
           this.waiter = res;
@@ -467,9 +474,10 @@ export class ElmBleSource {
   async loop() {
     if (this.running) return;
     this.running = true;
+    const gen = this.gen || 0;
     let lastSlow = 0, lastEcuTry = performance.now();
     const d = this.d;
-    while (this.running && this.device?.gatt.connected) {
+    while (this.running && gen === (this.gen || 0) && this.device?.gatt.connected) {
       try {
         const now = performance.now();
         if (this.state === State.WAIT_ECU) {
@@ -507,7 +515,7 @@ export class ElmBleSource {
         await sleep(500);
       }
     }
-    this.running = false;
+    if (gen === (this.gen || 0)) this.running = false;
   }
 
   async slowStep() {
