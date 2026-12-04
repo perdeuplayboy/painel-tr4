@@ -835,11 +835,13 @@ function tick() {
   const fresh = Date.now() - d.updatedAt < 5000;
   const fuel = FUELS[S.fuel] || FUELS.gasolina;
 
-  // A ECU às vezes manda 0 km/h (ou nada) com o carro andando, ao tirar o pé do acelerador:
-  // com o motor girando e o GPS mostrando movimento, vale a velocidade do GPS (também para o hodômetro)
+  // A ECU da TR4 manda 0 km/h de verdade (resposta limpa "410D00") quando o motor cai para a marcha lenta com o carro
+  // ainda andando (embalado com embreagem ou em ponto morto): gravado em 04/12/2026, GPS a 20–25 km/h e 750–870 rpm.
+  // Com o motor ligado e o GPS mostrando movimento, vale a velocidade do GPS quando a do OBD ficar bem abaixo dela
+  // (também para o hodômetro e o consumo)
   const gpsV = Date.now() - gps.at < 5000 && isNum(gps.speed) ? gps.speed : NaN;
   if (pesqCanal && fresh && S.source === 'obd' && !(d.speedKmh >= 3) && gpsV > 10) gravaVelZerou(gpsV, d);
-  if (fresh && S.source === 'obd' && !(d.speedKmh >= 3) && d.rpm > 1100 && gpsV > 10) {
+  if (fresh && S.source === 'obd' && d.rpm > 400 && gpsV > 8 && !(d.speedKmh >= gpsV * 0.4)) {
     if (speedLogs < 5 && now - speedLogAt > 30000) {
       speedLogs++; speedLogAt = now;
       log(`OBD: velocidade ${isNum(d.speedKmh) ? Math.round(d.speedKmh) : 'vazia'} a ${Math.round(d.rpm)} rpm (resposta "${src.speedRaw || ''}"), GPS ${Math.round(gpsV)} km/h: usando o GPS`);
