@@ -1,6 +1,8 @@
 // Modo pesquisa do painel: durante as viagens normais, intercala uma pergunta de descoberta (a cada ~2 s) entre as
 // leituras de sempre. Primeiro descobre o que a central responde (serviços de leitura, número por número); depois
 // fica amostrando os blocos que responderam junto com velocidade, rotação etc., para descobrir o que cada byte é.
+// Com o carro parado há mais de 1 min (ignição ligada), procura também as outras centrais (câmbio, ABS, painel de
+// instrumentos…), um endereço por vez, e volta para a central do motor depois de cada tentativa.
 // Só leitura. O progresso fica salvo de um dia para o outro; os achados saem pelo ntfy (canal da pesquisa).
 const K = 'tr4.pesquisa';
 const SERV = [                                                         // [serviço, de, até, pular]
@@ -9,6 +11,11 @@ const SERV = [                                                         // [servi
 ];
 // blocos que o painel já lê sempre (não precisam de amostra)
 const JA_LIDOS = new Set(['010C', '010D', '0110', '010B', '0105', '0101', '010F', '0104', '0111', '0106', '0107', '010E', '0114', '0115', '0103', '0121']);
+// endereços da linha K mais comuns primeiro (motor, câmbio, ABS, airbag, painel, ar…), depois todos
+const PRIMEIRO = [0x10, 0x11, 0x12, 0x17, 0x18, 0x19, 0x1A, 0x20, 0x28, 0x29, 0x2A, 0x33, 0x40, 0x41, 0x50, 0x58, 0x60, 0x6A, 0x71, 0x72];
+const ENDERECOS = [...PRIMEIRO, ...Array.from({ length: 256 }, (_, n) => n).filter(n => !PRIMEIRO.includes(n) && n !== 0xF1)];
+const FORMAS = [['4', 'ATSI'], ['5', 'ATFI'], ['3', 'ATSI']];                // protocolo e jeito de abrir a conversa
+const SONDAS = ['3E', '1A80', '1A87', '1A90', '1A91', '1A9B', '2101', '2102', '2103', '2104', '2105', '0100', '010D', '03', '1802FF00'];
 const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
 const hora = () => new Date().toLocaleTimeString('pt-BR');
 
@@ -26,6 +33,8 @@ export class Pesquisa {
     Object.assign(this, { envia, log, buf: [], ultEnvio: Date.now() });
     try { this.st = JSON.parse(localStorage.getItem(K)) || null; } catch {}
     this.st ||= { s: 0, i: 0, seg: 0, cont: {}, achados: [], fim: false, amostra: 0, passos: 0 };
+    this.st.cen ||= { k: 0, f: 0, achadas: [], fim: false };
+    this.ultCentral = 0;
   }
   salva() { try { localStorage.setItem(K, JSON.stringify(this.st)); } catch {} }
 
@@ -54,6 +63,10 @@ export class Pesquisa {
   // um passo: chamado pelo laço do OBD com a central respondendo
   async passo(elm) {
     const st = this.st;
+    // parado: uma tentativa de outra central a cada 30 s
+    if (elm.parado && !st.cen.fim && Date.now() - this.ultCentral > 30000) { this.ultCentral = Date.now(); await this.passoCentral(elm); return; }
+    // andando e já com blocos achados: 1 a cada 3 passos amostra um bloco (com a velocidade do GPS, para achar a de verdade)
+    if (!st.fim && st.passos % 3 === 2 && this.amostraveis().length) { st.passos++; await this.amostra(elm); return; }
     if (!st.fim) {
       const c = this.proximo();
       if (!c) {
@@ -84,17 +97,52 @@ export class Pesquisa {
       }
       if (++st.passos % 20 === 0) this.salva();
       if (st.passos % 300 === 0) this.log(`pesquisa: em ${c}, ${st.achados.length} responderam até agora`);
-    } else {
-      // amostra: um bloco por vez, com o que o painel está lendo naquela hora (para cruzar depois)
-      const lista = st.achados.map(a => a.c).filter(c => /^(01|21|22)/.test(c) && !JA_LIDOS.has(c) && !/^01(00|20|40|60|80|A0|C0|E0)$/.test(c));
-      if (!lista.length) return;
-      const c = lista[st.amostra++ % lista.length], d = elm.d;
-      const r = (await elm.cmd(c, 1200)).replace(/\s+/g, ' ').trim();
-      const f = v => Number.isFinite(v) ? Math.round(v * 10) / 10 : '-';
-      this.buf.push(`${hora()} ${c} ${r} | v=${f(d.speedKmh)} rpm=${f(d.rpm)} agua=${f(d.coolantC)} ar=${f(d.intakeC)} acel=${f(d.throttlePct)} carga=${f(d.loadPct)} bat=${f(d.batteryV)}`);
-      if (st.amostra % 50 === 0) this.salva();
-    }
+    } else await this.amostra(elm);
     if (Date.now() - this.ultEnvio > 600000) this.descarrega(st.fim ? 'pesquisa-amostras' : 'pesquisa-descoberta');
+  }
+
+  amostraveis() {
+    return this.st.achados.map(a => a.c).filter(c => /^(01|21|22)/.test(c) && !JA_LIDOS.has(c) && !/^01(00|20|40|60|80|A0|C0|E0)$/.test(c));
+  }
+  // amostra: um bloco por vez, com o que o painel está lendo naquela hora (para cruzar depois).
+  // gps = velocidade do GPS; obd = resposta crua da velocidade da central (que zera na marcha lenta)
+  async amostra(elm) {
+    const st = this.st, lista = this.amostraveis();
+    if (!lista.length) return;
+    const c = lista[st.amostra++ % lista.length], d = elm.d;
+    const r = (await elm.cmd(c, 1200)).replace(/\s+/g, ' ').trim();
+    const f = v => Number.isFinite(v) ? Math.round(v * 10) / 10 : '-';
+    this.buf.push(`${hora()} ${c} ${r} | gps=${f(elm.gpsKmh)} obd=${(elm.speedRaw || '-').replace(/\s/g, '')} rpm=${f(d.rpm)} agua=${f(d.coolantC)} ar=${f(d.intakeC)} acel=${f(d.throttlePct)} carga=${f(d.loadPct)} bat=${f(d.batteryV)}`);
+    if (st.amostra % 50 === 0) this.salva();
+  }
+
+  // outra central: tenta abrir conversa num endereço (de um jeito), lê o que der e volta para a central do motor
+  async passoCentral(elm) {
+    const cen = this.st.cen;
+    if (cen.k >= ENDERECOS.length) { cen.fim = true; this.salva(); this.buf.push(`# ${hora()} procura de centrais terminou: ${cen.achadas.join(', ') || 'nenhuma além do motor'}`); this.descarrega('pesquisa-centrais-fim'); return; }
+    const a = hex(ENDERECOS[cen.k], 2), [sp, init] = FORMAS[cen.f];
+    const cmd = async (c, t = 1500) => (await elm.cmd(c, t)).replace(/\s+/g, ' ').trim();
+    try {
+      await cmd('ATSP' + sp); await cmd('ATIIA' + a); await cmd('ATH1');
+      await cmd(sp === '3' ? 'ATSH686AF1' : `ATSH81${a}F1`);
+      await cmd(sp === '3' ? 'ATWM686AF101' : `ATWM81${a}F13E`);
+      const r = await cmd(init, 8000);
+      if (/OK/i.test(r) && !/ERROR/i.test(r)) {
+        const nome = `${a} (protocolo ${sp})`;
+        cen.achadas.push(nome); this.log(`pesquisa: outra central respondeu no endereço ${nome}`);
+        this.buf.push(`## ${hora()} CENTRAL RESPONDEU: endereço ${nome}`);
+        for (const c of SONDAS) this.buf.push(`   ${c.padEnd(10)} ${await cmd(c, 2500)}`);
+        this.descarrega('pesquisa-central-achada');
+      } else if (r === '?') this.buf.push(`# o adaptador não aceita ${init} no protocolo ${sp}`);
+    } finally {
+      if (++cen.f >= FORMAS.length) { cen.f = 0; cen.k++; }
+      this.salva();
+      await cmd('ATZ', 4000);                                          // volta ao normal: adaptador do zero e central do motor
+      await elm.initAdapter();
+      elm.staticDone = false;
+      await elm.initEcu();                                             // se a central não voltar, o laço do painel percebe sozinho
+    }
+    if (cen.k % 10 === 0 && cen.f === 0) this.log(`pesquisa: centrais ${cen.k}/${ENDERECOS.length}`);
   }
 
   descarrega(titulo) {

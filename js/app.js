@@ -812,7 +812,7 @@ let lowBattSince = null, tiltSince = null, milWasOn = false;
 let speedLogs = 0, speedLogAt = -1e9;
 // velocidade do OBD zerou com o GPS mostrando o carro andando: guarda as respostas cruas de antes e de depois
 // (velocidade, rotação, acelerador, carga) para achar a causa. No máximo uma a cada 45 s e 30 por vez que o app abre.
-let velEventos = 0, velEventoAt = 0;
+let velEventos = 0, velEventoAt = 0, paradoDesde = 0;
 function gravaVelZerou(gpsV, d) {
   if (velEventos >= 30 || Date.now() - velEventoAt < 45000 || !src.hist) return;
   velEventos++; const t = velEventoAt = Date.now(), s = src;
@@ -841,6 +841,12 @@ function tick() {
   // (também para o hodômetro e o consumo)
   const gpsV = Date.now() - gps.at < 5000 && isNum(gps.speed) ? gps.speed : NaN;
   if (pesqCanal && fresh && S.source === 'obd' && !(d.speedKmh >= 3) && gpsV > 10) gravaVelZerou(gpsV, d);
+  if (src.pesquisa) {                                                 // para o modo pesquisa: GPS e "parado há mais de 1 min"
+    src.gpsKmh = gpsV;
+    const quieto = !(gpsV > 2) && !(d.speedKmh > 1);
+    if (!quieto) paradoDesde = 0; else if (!paradoDesde) paradoDesde = Date.now();
+    src.parado = !!paradoDesde && Date.now() - paradoDesde > 60000;
+  }
   if (fresh && S.source === 'obd' && d.rpm > 400 && gpsV > 8 && !(d.speedKmh >= gpsV * 0.4)) {
     if (speedLogs < 5 && now - speedLogAt > 30000) {
       speedLogs++; speedLogAt = now;
