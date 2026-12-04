@@ -451,13 +451,18 @@ johnny.maxMs = 4 * 60000;                                              // limite
 // Aventuras do Joni: a série fica só no aparelho (Arquivos do painel → offroad.js); aqui só o carregador
 // O relógio da cena anda junto com o movimento (no máximo 0,1 s por quadro): se o celular desenhar devagar,
 // a cena fica mais lenta em vez de acabar antes do Joni chegar ao fim.
-let joniMod = null, joniLoading = false, jniT = 0, jniLast = null;
+let joniMod = null, joniLoading = false, joniFalhou = 0, jniT = 0, jniLast = null;
 function joni(ctx, w, h, t) {
   if (jniLast == null || t < jniLast) jniT = 0; else jniT += Math.min(0.1, t - jniLast);
   jniLast = t;
   if (!joniMod) {
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
-    if (!joniLoading) { joniLoading = true; extraURL('offroad.js').then(u => u && import(u)).then(m => { joniMod = m || null; }).catch(() => {}).finally(() => { joniLoading = false; }); }
+    if (Date.now() - joniFalhou < 60000) return true;                 // não carregou: pula a cena e só tenta de novo daqui a 1 min
+    if (!joniLoading) {
+      joniLoading = true;
+      extraURL('offroad.js').then(u => u && import(u)).then(m => { joniMod = m || null; if (!m) joniFalhou = Date.now(); })
+        .catch(e => { joniFalhou = Date.now(); console.warn('joni', e); }).finally(() => { joniLoading = false; });
+    }
     jniT = 0; return;                                                  // a cena começa quando o arquivo chega
   }
   return joniMod.trilha(ctx, w, h, jniT);                              // true quando a cena termina

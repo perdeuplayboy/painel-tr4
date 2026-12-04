@@ -494,7 +494,7 @@ const EP = { list: null, at: 0, loading: false, tried: 0 };
 const EIMG = new Map();
 function epImg(u) {                                                 // a foto já carregada, ou null enquanto chega
   let im = EIMG.get(u);
-  if (!im) { im = new Image(); im.decoding = 'async'; im.onerror = () => { im.falhou = true; }; im.src = u; EIMG.set(u, im); if (EIMG.size > 20) EIMG.delete(EIMG.keys().next().value); }
+  if (!im) { im = new Image(); im.decoding = 'async'; im.onerror = () => { im.falhou = true; }; im.src = u; EIMG.set(u, im); if (EIMG.size > 6) EIMG.delete(EIMG.keys().next().value); }
   return im.complete && im.naturalWidth ? im : null;
 }
 const epFalhou = u => EIMG.get(u)?.falhou;
@@ -632,6 +632,10 @@ function route(cs) {                                                // de onde v
 // cidades em volta (OpenStreetMap, pelo Overpass): busca uma vez por região de ~10 km e fica guardado. Entram as
 // marcadas como cidade e as "vilas" com população cadastrada (no interior, quase toda sede de município pequeno é vila).
 const CID = { key: '', list: null, loading: false, failAt: 0 };
+try {                                                               // cada região de ~10 km por onde passou fica guardada: só as 40 mais novas
+  const ks = Object.keys(localStorage).filter(k => k.startsWith('tr4.cidades2.'));
+  for (const k of ks.slice(0, Math.max(0, ks.length - 40))) localStorage.removeItem(k);
+} catch {}
 function cities(p) {
   const key = `cidades2.${p.lat.toFixed(1)},${p.lon.toFixed(1)}`;
   if (CID.key === key || CID.loading || Date.now() - CID.failAt < 120000) return CID.key === key ? CID.list : null;

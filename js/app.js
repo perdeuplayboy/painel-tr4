@@ -393,7 +393,7 @@ const nav = new Navigator({
   speak: t => speak(t, 'nav'), log, saved: storedRouteFor,
   onRoute: (dest, rt) => {                                           // com as alternativas, se couberem
     let p = packRoute(rt);
-    if (JSON.stringify(p).length > 1500000) p = packRoute(rt, false);
+    if (JSON.stringify(p).length > 600000) p = packRoute(rt, false);   // a memória do navegador é pequena (~5 MB para tudo)
     save('navRoute', { dest, rt: p, at: Date.now() });
   },
   onArrive: () => { const o = storedRoute(); if (o) save('navRoute', { ...o, done: true }); },   // chegou: não oferece retomar
@@ -616,6 +616,7 @@ function listenPhone() {
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.event !== 'message' || m.id === lastMsgId) return;
     lastMsgId = m.id; save('lastMsgId', lastMsgId);
+    if (Date.now() / 1000 - (m.time || 0) > 600) return;               // pedido antigo (reenviado pelo ntfy ao reconectar): ignora
     let msg;
     try { msg = JSON.parse(m.message); } catch { return; }
     log(`do celular: ${msg.cmd || msg.name}`);

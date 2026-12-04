@@ -64,8 +64,11 @@ export class Spotify {
 
   async api(method, path, retry = true) {
     if (!this.connected) throw new Error('não conectado');
-    if (Date.now() > this.tok.exp) {
-      await this.token({ grant_type: 'refresh_token', refresh_token: this.tok.refresh, client_id: this.tok.clientId }, this.tok.clientId);
+    if (Date.now() > this.tok.exp) {                          // várias chamadas ao mesmo tempo usam uma renovação só
+      this.renovando ||= this.token({ grant_type: 'refresh_token', refresh_token: this.tok.refresh, client_id: this.tok.clientId }, this.tok.clientId)
+        .finally(() => { this.renovando = null; });
+      await this.renovando;
+      if (!this.connected) throw new Error('não conectado');
     }
     const r = await fetch(API + path, {
       method, headers: { Authorization: `Bearer ${this.tok.access}` }, signal: AbortSignal.timeout(8000),

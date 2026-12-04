@@ -179,6 +179,7 @@ function pipeStep(pipe) {
   return true;
 }
 export function pipes(ctx, w, h, t) {
+  if (P?.gl?.isContextLost()) P = null;                               // o celular derrubou o WebGL: monta de novo
   if (!P) {
     try {
       const G = makeGL(PIPE_VS, PIPE_FS, [['pos', 3], ['nrm', 3], ['col', 3]]);
@@ -439,6 +440,7 @@ function dynamic(t, eyeAng) {                                        // pedras g
   return [rocksEnd, v.length / 6];
 }
 export function maze(ctx, w, h, t) {
+  if (M?.gl?.isContextLost()) M = null;
   if (!M) {
     try {
       const G = makeGL(MAZE_VS, MAZE_FS, [['pos', 3], ['uv', 2], ['tex', 1]]);

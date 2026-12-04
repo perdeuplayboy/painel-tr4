@@ -1,6 +1,6 @@
 // Guarda o app no celular para funcionar sem internet (trilha, garagem).
 // Ao mudar qualquer arquivo do app, suba a versão para o celular baixar de novo.
-const VERSION = 'painel-tr4-v109';
+const VERSION = 'painel-tr4-v110';
 const TILES = 'painel-tr4-mapa';          // pedaços do mapa já vistos (sobrevive às versões)
 const FILES = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
@@ -16,6 +16,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
     .then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== TILES).map(k => caches.delete(k))))
+    .then(aparaMapa)
     .then(() => self.clients.claim()));
 });
 
@@ -45,17 +46,20 @@ async function pagina(req) {
 
 // Mapa: usa o que já baixou (funciona sem sinal onde você já passou) e guarda até ~4000 pedaços
 let puts = 0;
+async function aparaMapa() {                                        // o mais antigo sai primeiro (o contador zera quando o celular para o service worker)
+  try {
+    const cache = await caches.open(TILES), keys = await cache.keys();
+    for (const k of keys.slice(0, Math.max(0, keys.length - 4000))) await cache.delete(k);
+  } catch {}
+}
 async function tile(req) {
   const cache = await caches.open(TILES);
   const hit = await cache.match(req);
   if (hit) return hit;
   const r = await fetch(req);
   if (r.ok) {
-    try { await cache.put(req, r.clone()); } catch {}               // memória cheia: o mapa ainda aparece
-    if (++puts % 200 === 0) {
-      const keys = await cache.keys();
-      for (const k of keys.slice(0, Math.max(0, keys.length - 4000))) await cache.delete(k);
-    }
+    try { await cache.put(req, r.clone()); } catch { aparaMapa(); }   // memória cheia: o mapa ainda aparece, e abre espaço
+    if (++puts % 100 === 1) aparaMapa();                            // logo no começo de cada vez que o service worker acorda, e a cada 100
   }
   return r;
 }

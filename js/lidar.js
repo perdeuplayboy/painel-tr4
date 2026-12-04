@@ -380,6 +380,7 @@ function init() {
 }
 
 export function drone(ctx, w, h, tt, color) {
+  if (gl?.isContextLost()) { gl = null; built = 0; lastT = Infinity; lastSeg = -1; }   // o celular derrubou o WebGL: monta tudo de novo
   if (!gl && !failed) { try { init(); } catch (e) { console.warn('lidar', e); failed = true; } }
   ctx.fillStyle = '#010307'; ctx.fillRect(0, 0, w, h);
   if (failed) return;

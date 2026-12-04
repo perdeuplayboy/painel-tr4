@@ -16,12 +16,14 @@ export default {
       let h = ''; try { h = new URL(u).hostname; } catch {}
       if (h !== 'maps.app.goo.gl' && h !== 'goo.gl') return new Response('{"erro":"só link do Google Maps"}', { status: 400, headers: json });
       let dest = u;
-      for (let i = 0; i < 4 && /goo\.gl$/.test(new URL(dest).hostname); i++) {
-        const res = await fetch(dest, { redirect: 'manual', headers: { 'User-Agent': 'Mozilla/5.0' } });
-        const loc = res.headers.get('Location');
-        if (!loc) break;
-        dest = new URL(loc, dest).href;
-      }
+      try {
+        for (let i = 0; i < 4 && /goo\.gl$/.test(new URL(dest).hostname); i++) {
+          const res = await fetch(dest, { redirect: 'manual', headers: { 'User-Agent': 'Mozilla/5.0' } });
+          const loc = res.headers.get('Location');
+          if (!loc) break;
+          dest = new URL(loc, dest).href;
+        }
+      } catch { return new Response('{"erro":"não consegui abrir o link"}', { status: 502, headers: json }); }
       return new Response(JSON.stringify({ url: dest }), { headers: { ...json, 'Cache-Control': 'max-age=86400' } });
     }
     if (url.pathname === '/lua') {
