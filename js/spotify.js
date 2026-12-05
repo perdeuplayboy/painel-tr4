@@ -23,10 +23,10 @@ export class Spotify {
     const verifier = randomStr(48), state = randomStr(12);
     const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
     this.save('spotifyAuth', { verifier, state, clientId });
-    location.href = `${AUTH}/authorize?` + new URLSearchParams({
+    location.replace(`${AUTH}/authorize?` + new URLSearchParams({
       client_id: clientId, response_type: 'code', redirect_uri: this.redirect,
       code_challenge_method: 'S256', code_challenge: challenge, state, scope: SCOPES,
-    });
+    }));
   }
 
   // volta do login com ?code=…&state=… (ou ?error=…)

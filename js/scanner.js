@@ -482,3 +482,6 @@ if (remoto) {
 }
 log('página pronta. Clique em "Conectar ao adaptador" e escolha o KONNWEI (aperte o botão dele se não aparecer).');
 estado();
+
+// volta ao painel trocando a página (sem somar ao histórico): o "Sair do app" do painel só fecha com uma página só
+document.querySelector('a.volta')?.addEventListener('click', e => { e.preventDefault(); location.replace('./'); });

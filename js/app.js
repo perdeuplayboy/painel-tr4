@@ -1468,14 +1468,14 @@ $('btnUpdate').addEventListener('click', async e => {             // baixa a ver
 $('btnSleep').addEventListener('click', () => { closeSettings(); sleepScreen(); });   // um toque na tela acende de novo
 $('btnQuit').addEventListener('click', e => {
   window.close();                                                   // o Android deixa o app instalado se fechar
-  setTimeout(() => { e.target.textContent = 'use o botão início'; }, 400);   // se não deixou
+  setTimeout(() => { e.target.textContent = 'feche pelos apps recentes'; }, 400);   // se não deixou
 });
 $('btnConnect').addEventListener('click', pickAdapter);
 // scanner OBD (só leitura) e modo pesquisa: sem digitar nada no G42 (o canal do Claude fica aqui)
 const CANAL_SCAN = 'tr4-scan-7e37c0d5c1ce3fd96e';
 $('btnScanner').addEventListener('click', () => {
   src?.stop();                                                        // solta o adaptador (ele só aceita uma conexão)
-  location.href = 'scanner.html?c=' + CANAL_SCAN;
+  location.replace('scanner.html?c=' + CANAL_SCAN);                   // replace: sem página nova no histórico, senão o "Sair do app" para de fechar
 });
 $('sPesquisa').checked = !!pesqCanal;
 $('sPesquisa').addEventListener('change', e => {
