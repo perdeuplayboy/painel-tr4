@@ -1320,6 +1320,7 @@ function openSettings() {
   renderNavSettings(); renderUpkeep(); renderTrips(); renderSpotifySettings(); renderAnims();
   updateSettingsInfo();
   $('settings').hidden = false;
+  mostraVersao();
   $('screen').classList.add('cfg');
   exitStandby();
 }
@@ -1459,6 +1460,14 @@ for (const [id, key] of Object.entries(FIELDS)) {
 }
 
 $('btnClose').addEventListener('click', closeSettings);
+// versão instalada, ao lado do Atualizar: o nome do cache do sw.js ("painel-tr4-v121"); se houver dois na troca, o maior
+async function mostraVersao() {
+  try {
+    const n = (await caches.keys()).map(k => +(/^painel-tr4-v(\d+)$/.exec(k)?.[1] || 0)).reduce((a, b) => Math.max(a, b), 0);
+    $('versao').textContent = n ? 'v' + n : '';
+  } catch {}
+}
+mostraVersao();
 // botões do topo, para não precisar tirar a capa do painel
 $('btnUpdate').addEventListener('click', async e => {             // baixa a versão nova do site e recarrega
   e.target.textContent = 'atualizando…';
