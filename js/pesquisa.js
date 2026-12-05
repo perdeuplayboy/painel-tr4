@@ -19,6 +19,7 @@ const ENDERECOS = [...PRIMEIRO, ...Array.from({ length: 256 }, (_, n) => n).filt
 // no 4 e no 3 (início lento) vai no ATIIA (se o adaptador não aceitar, a rodada é pulada).
 const FORMAS = ['5', '4', '3'];
 const POR_VEZ = 3;                                                     // endereços por parada (≈ 8 s cada)
+const CENTRAIS_NO_PAINEL = false;
 const SONDAS = ['3E', '1A80', '1A87', '1A90', '1A91', '1A9B', '2101', '2102', '2103', '2104', '2105', '0100', '010D', '03', '1802FF00'];
 const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
 const hora = () => new Date().toLocaleTimeString('pt-BR');
@@ -81,7 +82,9 @@ export class Pesquisa {
   async passo(elm) {
     const st = this.st;
     // parado: uma tentativa de outra central a cada 30 s
-    if (elm.parado && !st.cen.fim && Date.now() - this.ultCentral > 30000) { this.ultCentral = Date.now(); await this.passoCentral(elm); return; }
+    // procura de outras centrais: desligada no painel (05/12: os ATZ e trocas de protocolo derrubavam o OBD a toda hora);
+    // o código fica para o scanner, rodado de propósito com o carro parado
+    if (CENTRAIS_NO_PAINEL && elm.parado && !st.cen.fim && Date.now() - this.ultCentral > 30000) { this.ultCentral = Date.now(); await this.passoCentral(elm); return; }
     // andando e já com blocos achados: 1 a cada 3 passos amostra um bloco (com a velocidade do GPS, para achar a de verdade)
     if (!st.fim && st.passos % 3 === 2 && this.amostraveis().length) { st.passos++; await this.amostra(elm); return; }
     if (!st.fim) {
