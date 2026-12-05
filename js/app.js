@@ -838,7 +838,9 @@ function tick() {
   // A ECU da TR4 manda 0 km/h de verdade (resposta limpa "410D00") quando o motor cai para a marcha lenta com o carro
   // ainda andando (embalado com embreagem ou em ponto morto): gravado em 04/12/2026, GPS a 20–25 km/h e 750–870 rpm.
   // Com o motor ligado e o GPS mostrando movimento, vale a velocidade do GPS quando a do OBD ficar bem abaixo dela
-  // (também para o hodômetro e o consumo)
+  // (também para o hodômetro e o consumo). Amostras de 04/12 (23 h): com o pé fora (motor abaixo de ~1200 rpm) a
+  // central manda 0 a 15 km/h com o GPS em 20 a 35; acelerando ela acompanha (e sai na frente do GPS, que atrasa).
+  // Então: pé fora → GPS quando o OBD ficar abaixo de 90% dele; acelerando → só se o OBD cair abaixo de 40% dele.
   const gpsV = Date.now() - gps.at < 5000 && isNum(gps.speed) ? gps.speed : NaN;
   if (pesqCanal && fresh && S.source === 'obd' && !(d.speedKmh >= 3) && gpsV > 10) gravaVelZerou(gpsV, d);
   if (src.pesquisa) {                                                 // para o modo pesquisa: GPS e "parado há mais de 1 min"
@@ -847,7 +849,8 @@ function tick() {
     if (!quieto) paradoDesde = 0; else if (!paradoDesde) paradoDesde = Date.now();
     src.parado = !!paradoDesde && Date.now() - paradoDesde > 60000;
   }
-  if (fresh && S.source === 'obd' && d.rpm > 400 && gpsV > 8 && !(d.speedKmh >= gpsV * 0.4)) {
+  const pePraFora = d.rpm < 1200 || d.throttlePct <= 3;                // acelerador sem leitura (NaN) não conta como pé fora
+  if (fresh && S.source === 'obd' && d.rpm > 400 && gpsV > 8 && !(d.speedKmh >= gpsV * (pePraFora ? 0.9 : 0.4))) {
     if (speedLogs < 5 && now - speedLogAt > 30000) {
       speedLogs++; speedLogAt = now;
       log(`OBD: velocidade ${isNum(d.speedKmh) ? Math.round(d.speedKmh) : 'vazia'} a ${Math.round(d.rpm)} rpm (resposta "${src.speedRaw || ''}"), GPS ${Math.round(gpsV)} km/h: usando o GPS`);
