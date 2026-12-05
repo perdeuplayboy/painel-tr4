@@ -414,8 +414,8 @@ export class ElmBleSource {
 
   async readVoltage() {
     const r = await this.cmd('ATRV', 1000);                   // ex: "14.2V"
-    const v = parseFloat(r.replace('V', ''));
-    if (v > 5 && v < 40) this.d.batteryV = v;
+    const m = /(\d{1,2}\.\d)\s*V/.exec(r), v = m ? parseFloat(m[1]) : NaN;   // só "14.2V": resposta atrasada de outro pedido não vira tensão
+    if (v > 5 && v < 20) this.d.batteryV = v;
   }
 
   async readMil() {

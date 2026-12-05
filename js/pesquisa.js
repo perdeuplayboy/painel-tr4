@@ -39,13 +39,17 @@ export class Pesquisa {
   // envia(titulo, texto): manda (ou guarda para mandar) ao Claude; log(msg): registro do painel
   constructor(envia, log) {
     Object.assign(this, { envia, log, buf: [], ultEnvio: Date.now() });
+    try { this.buf = JSON.parse(localStorage.getItem(K + '.buf')) || []; } catch {}   // o que não saiu antes de fechar o painel
     try { this.st = JSON.parse(localStorage.getItem(K)) || null; } catch {}
     this.st ||= { s: 0, i: 0, seg: 0, cont: {}, achados: [], fim: false, amostra: 0, passos: 0 };
     this.st.cen ||= { k: 0, f: 0, achadas: [], fim: false };
     this.st.achados = this.st.achados.filter(a => tipo(a.r, a.c) === 'ok');   // tira as recusas "21 12" guardadas antes da v115
     this.ultCentral = 0;
   }
-  salva() { try { localStorage.setItem(K, JSON.stringify(this.st)); } catch {} }
+  salva() {
+    try { localStorage.setItem(K, JSON.stringify(this.st)); } catch {}
+    try { localStorage.setItem(K + '.buf', JSON.stringify(this.buf.slice(-3000))); } catch {}
+  }
 
   // próximo pedido da descoberta (ou null quando acabou)
   proximo() {
@@ -159,5 +163,6 @@ export class Pesquisa {
     if (!this.buf.length) return;
     const st = this.st, onde = st.fim ? 'amostrando' : `em ${SERV[st.s]?.[0] || '?'} ${st.i}`;
     this.envia(titulo, `# painel ${new Date().toLocaleString('pt-BR')} · ${onde} · ${st.achados.length} responderam\n` + this.buf.splice(0).join('\n'));
+    this.salva();
   }
 }
