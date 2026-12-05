@@ -22,11 +22,19 @@ export function permitido(c) {
   return /^[0-9A-F]+$/.test(s) && s.length % 2 === 0 && s.length <= 14 && MODOS_LEITURA.has(s.slice(0, 2));
 }
 
-// resposta: 'ok' (dados), 'neg:31' (a central recusou, com o motivo), ou o texto do adaptador (NO DATA, ?…)
-export function tipo(r) {
+// resposta: 'ok' (dados), 'neg:31' (a central recusou, com o motivo), ou o texto do adaptador (NO DATA, ?…).
+// Com o pedido c, só é 'ok' se começar pela resposta positiva (serviço + 40h): a central do TR4 recusa o modo 21
+// mandando só "21 12" (serviço + motivo, sem o 7F).
+export function tipo(r, c = '') {
   const h = r.replace(/\s/g, '').toUpperCase();
-  if (/^[0-9A-F]+$/.test(h)) { const m = /^7F[0-9A-F]{2}([0-9A-F]{2})/.exec(h); return m ? 'neg:' + m[1] : 'ok'; }
-  return r.replace(/[\r\n]+/g, ' ').trim().slice(0, 30) || 'vazio';
+  if (!/^[0-9A-F]+$/.test(h)) return r.replace(/[\r\n]+/g, ' ').trim().slice(0, 30) || 'vazio';
+  const m = /^7F[0-9A-F]{2}([0-9A-F]{2})/.exec(h);
+  if (m) return 'neg:' + m[1];
+  const sv = c.replace(/\s/g, '').slice(0, 2).toUpperCase();
+  if (!/^[0-9A-F]{2}$/.test(sv)) return 'ok';
+  if (h.startsWith((parseInt(sv, 16) + 0x40).toString(16).toUpperCase().padStart(2, '0'))) return 'ok';
+  if (h.startsWith(sv)) return 'neg:' + (h.slice(2, 4) || '?');
+  return 'estranho';
 }
 const morta = r => /UNABLE|BUS INIT|BUS ERROR|CAN ERROR|SEM CONEXAO|FB ERROR|DATA ERROR|LV RESET/i.test(r);   // central/adaptador fora: espera
 
@@ -276,7 +284,7 @@ async function servico(L, nome, cmds, timeout = 1500) {
   for (const [i, c] of cmds.entries()) {
     if (parar) return;
     prog(`${nome}: ${i + 1}/${cmds.length}`);
-    const x = await pergunta(c, timeout), t = tipo(x.r);
+    const x = await pergunta(c, timeout), t = tipo(x.r, c);
     cont[t] = (cont[t] || 0) + 1;
     if (t === 'ok') { L.add(`${c.padEnd(10)} ${x.r}  (${x.ms} ms)`); log(`${c} -> ${x.r}`); descoberto(c); }
     else L.add(`${c.padEnd(10)} ${x.r}`);
@@ -389,7 +397,7 @@ async function modo22() {
   const a0 = performance.now(), i0 = st.i;
   let seguidos = 0;
   for (; st.i < 65536 && !parar; st.i++) {
-    const c = '22' + hex4(st.i), x = await pergunta(c, 1500), t = tipo(x.r);
+    const c = '22' + hex4(st.i), x = await pergunta(c, 1500), t = tipo(x.r, c);
     if (morta(x.r)) break;                                             // parou de esperar (botão Parar)
     st.cont[t] = (st.cont[t] || 0) + 1;
     if (t === 'ok') { st.achados++; L.add(`${c}  ${x.r}  (${x.ms} ms)`); log(`${c} -> ${x.r}`); descoberto(c); }

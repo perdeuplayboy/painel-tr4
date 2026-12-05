@@ -19,11 +19,19 @@ const SONDAS = ['3E', '1A80', '1A87', '1A90', '1A91', '1A9B', '2101', '2102', '2
 const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
 const hora = () => new Date().toLocaleTimeString('pt-BR');
 
-// resposta: 'ok' (dados), 'neg:31' (a central recusou, com o motivo), ou o texto do adaptador (NO DATA, ?…)
-export function tipo(r) {
+// resposta: 'ok' (dados), 'neg:31' (a central recusou, com o motivo), ou o texto do adaptador (NO DATA, ?…).
+// Com o pedido c, só é 'ok' se começar pela resposta positiva (serviço + 40h): a central do TR4 recusa o modo 21
+// mandando só "21 12" (serviço + motivo, sem o 7F), o que antes passava por dado.
+export function tipo(r, c = '') {
   const h = r.replace(/\s/g, '').toUpperCase();
-  if (/^[0-9A-F]+$/.test(h)) { const m = /^7F[0-9A-F]{2}([0-9A-F]{2})/.exec(h); return m ? 'neg:' + m[1] : 'ok'; }
-  return r.replace(/[\r\n]+/g, ' ').trim().slice(0, 30) || 'vazio';
+  if (!/^[0-9A-F]+$/.test(h)) return r.replace(/[\r\n]+/g, ' ').trim().slice(0, 30) || 'vazio';
+  const m = /^7F[0-9A-F]{2}([0-9A-F]{2})/.exec(h);
+  if (m) return 'neg:' + m[1];
+  const sv = c.replace(/\s/g, '').slice(0, 2).toUpperCase();
+  if (!/^[0-9A-F]{2}$/.test(sv)) return 'ok';
+  if (h.startsWith(hex(parseInt(sv, 16) + 0x40, 2))) return 'ok';
+  if (h.startsWith(sv)) return 'neg:' + (h.slice(2, 4) || '?');
+  return 'estranho';
 }
 export const morta = r => /UNABLE|BUS INIT|BUS ERROR|CAN ERROR|SEM CONEXAO|FB ERROR|DATA ERROR|LV RESET|STOPPED/i.test(r);
 
@@ -34,6 +42,7 @@ export class Pesquisa {
     try { this.st = JSON.parse(localStorage.getItem(K)) || null; } catch {}
     this.st ||= { s: 0, i: 0, seg: 0, cont: {}, achados: [], fim: false, amostra: 0, passos: 0 };
     this.st.cen ||= { k: 0, f: 0, achadas: [], fim: false };
+    this.st.achados = this.st.achados.filter(a => tipo(a.r, a.c) === 'ok');   // tira as recusas "21 12" guardadas antes da v115
     this.ultCentral = 0;
   }
   salva() { try { localStorage.setItem(K, JSON.stringify(this.st)); } catch {} }
@@ -78,7 +87,7 @@ export class Pesquisa {
       }
       const r = (await elm.cmd(c, 1200)).replace(/\s+/g, ' ').trim();
       if (morta(r) || !r) return;                                      // central fora: tenta o mesmo de novo depois
-      const t = tipo(r);
+      const t = tipo(r, c);
       st.cont[t] = (st.cont[t] || 0) + 1;
       if (t === 'ok') {
         st.achados.push({ c, r });
