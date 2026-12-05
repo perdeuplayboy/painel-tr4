@@ -14,7 +14,7 @@ const pega = (k, d) => { try { const v = localStorage.getItem('scan.' + k); retu
 
 // ---------------------------------------------------------------------------
 // o que pode ser enviado à central: só pedidos de leitura (nada que apague defeitos, grave, reinicie ou destrave)
-const MODOS_LEITURA = new Set(['01', '02', '03', '05', '06', '07', '09', '0A', '12', '13', '17', '18', '19', '1A', '21', '22', '3E', '81', '82']);
+const MODOS_LEITURA = new Set(['01', '02', '03', '05', '06', '07', '09', '0A', '12', '13', '17', '18', '19', '1A', '21', '22', '23', '3E', '81', '82']);   // 23 = ler memória por endereço (só leitura)
 const AT_PROIBIDO = /^AT(PP|@3|BRD|BRT|LP)/;                         // grava na memória do adaptador, muda a velocidade, desliga
 export function permitido(c) {
   const s = c.toUpperCase().replace(/\s+/g, '');
