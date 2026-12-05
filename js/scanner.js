@@ -362,30 +362,31 @@ async function centrais(principais = false) {
       if (tipo(x.r) === 'ok' || /^7F/.test(x.r.replace(/\s/g, '').slice(3))) await achou(`CAN ${id.toString(16)} (${x.r})`);
     }
   } else {
-    const feitos = principais ? [] : pega('centrais', []);
+    // o KW902 não aceita ATSI/ATFI: adaptador zerado e a conversa abre sozinha no primeiro pedido. No 5 (KWP rápido,
+    // o da central do motor) o endereço vai no cabeçalho; no 4 e no 3 (início lento) vai no ATIIA.
+    // Depois do ATZ a linha precisa ficar quieta uns segundos (a central anterior ainda acha que a conversa está aberta):
+    // sem essa pausa todo endereço dá "BUS INIT: ERROR" (05/12: a do motor, endereço 10, só respondeu com a pausa).
+    const feitos = principais ? [] : pega('centrais', []);             // "protocolo:endereço" já tentados
     let semIIA = false;
     const ordem = principais ? PRIMEIRO : [...PRIMEIRO, ...Array.from({ length: 256 }, (_, n) => n).filter(n => !PRIMEIRO.includes(n) && n !== 0xF1)];
-    for (const [k, a] of ordem.entries()) {
-      if (parar) break;
-      if (feitos.includes(a)) continue;
-      const ad = hex2(a);
-      prog(`linha K: endereço ${ad} (${k + 1}/${ordem.length})`);
-      // o KW902 não aceita ATSI/ATFI: adaptador zerado e a conversa abre sozinha no primeiro pedido. No 5 (KWP rápido,
-      // o da central do motor) o endereço vai no cabeçalho; no 4 e no 3 (início lento) vai no ATIIA, se ele aceitar.
-      for (const sp of ['5', '4', '3']) {
-        if (parar) break;
-        if (sp !== '5' && semIIA) continue;
+    for (const sp of ['5', '4', '3']) {
+      for (const [k, a] of ordem.entries()) {
+        if (parar || (sp !== '5' && semIIA)) break;
+        const ad = hex2(a), chave = `${sp}:${ad}`;
+        if (feitos.includes(chave)) continue;
+        prog(`linha K, protocolo ${sp}: endereço ${ad} (${k + 1}/${ordem.length})`);
         await envia('ATZ', 4000); await envia('ATE0'); await envia('ATS1'); await envia('ATH1');
         await envia('ATSP' + sp);
         if (sp === '5') await envia(`ATSH81${ad}F1`);
-        else if ((await envia('ATIIA' + ad)).r.trim() === '?') { semIIA = true; L.add('# o adaptador não aceita ATIIA: só o protocolo 5'); continue; }
-        const x = await envia('0100', 9000);
+        else if ((await envia('ATIIA' + ad)).r.trim() === '?') { semIIA = true; L.add('# o adaptador não aceita ATIIA: só o protocolo 5'); break; }
+        await sleep(6000);
+        const x = await envia('3E', 9000);
         const r = x.r.replace(/SEARCHING\.*|BUS INIT:?\s*\.*\s*(OK)?/gi, '').replace(/\s+/g, ' ').trim();
         L.add(`${ad} p${sp}: ${x.r.replace(/\s+/g, ' ').trim()}`);
-        // dados, recusa 7F, ou início aceito sem resposta ao 0100 (NO DATA depois de BUS INIT OK): tem central ali
-        if (/^([0-9A-F]{2} ?)+$/i.test(r) || (/BUS INIT:?\s*\.*\s*OK/i.test(x.r) && /NO DATA/i.test(r))) await achou(`endereço ${ad} pelo protocolo ${sp}`);
+        // início aceito (BUS INIT OK), dados ou recusa: tem central ali
+        if (/BUS INIT:?\s*\.*\s*OK/i.test(x.r) || /^([0-9A-F]{2} ?)+$/i.test(r)) await achou(`endereço ${ad} pelo protocolo ${sp}`);
+        feitos.push(chave); if (!principais) guarda('centrais', feitos);
       }
-      feitos.push(a); if (!principais) guarda('centrais', feitos);
     }
     if (!parar && !principais) guarda('centrais', []);                              // terminou: a próxima vez começa do zero
   }
