@@ -114,7 +114,7 @@ export class Pesquisa {
       }
       if (++st.passos % 20 === 0) this.salva();
       if (st.passos % 300 === 0) this.log(`pesquisa: em ${c}, ${st.achados.length} responderam até agora`);
-    } else await this.amostra(elm);
+    } else if (Date.now() - (this.ultAmostra || 0) > 10000) { this.ultAmostra = Date.now(); await this.amostra(elm); }   // descoberta acabou: 1 amostra a cada 10 s (sobra a linha para o painel)
     if (Date.now() - this.ultEnvio > 600000) this.descarrega(st.fim ? 'pesquisa-amostras' : 'pesquisa-descoberta');
   }
 
