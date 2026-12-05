@@ -490,3 +490,13 @@ estado();
 
 // volta ao painel trocando a página (sem somar ao histórico): o "Sair do app" do painel só fecha com uma página só
 document.querySelector('a.volta')?.addEventListener('click', e => { e.preventDefault(); location.replace('./'); });
+
+// tela sempre acesa enquanto o scanner está aberto: com a tela apagada o Android pausa a página e a tarefa para no meio
+let trava = null;
+async function acesa() {
+  if (document.visibilityState !== 'visible' || (trava && !trava.released)) return;
+  try { trava = await navigator.wakeLock?.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', acesa);
+document.addEventListener('click', acesa);
+acesa();
