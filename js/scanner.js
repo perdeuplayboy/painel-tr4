@@ -363,22 +363,27 @@ async function centrais(principais = false) {
     }
   } else {
     const feitos = principais ? [] : pega('centrais', []);
+    let semIIA = false;
     const ordem = principais ? PRIMEIRO : [...PRIMEIRO, ...Array.from({ length: 256 }, (_, n) => n).filter(n => !PRIMEIRO.includes(n) && n !== 0xF1)];
     for (const [k, a] of ordem.entries()) {
       if (parar) break;
       if (feitos.includes(a)) continue;
       const ad = hex2(a);
       prog(`linha K: endereço ${ad} (${k + 1}/${ordem.length})`);
-      for (const [sp, init] of [['4', 'ATSI'], ['5', 'ATFI'], ['3', 'ATSI']]) {
+      // o KW902 não aceita ATSI/ATFI: adaptador zerado e a conversa abre sozinha no primeiro pedido. No 5 (KWP rápido,
+      // o da central do motor) o endereço vai no cabeçalho; no 4 e no 3 (início lento) vai no ATIIA, se ele aceitar.
+      for (const sp of ['5', '4', '3']) {
         if (parar) break;
+        if (sp !== '5' && semIIA) continue;
+        await envia('ATZ', 4000); await envia('ATE0'); await envia('ATS1'); await envia('ATH1');
         await envia('ATSP' + sp);
-        await envia('ATIIA' + ad);
-        await envia(sp === '3' ? 'ATSH686AF1' : `ATSH81${ad}F1`);
-        await envia(sp === '3' ? 'ATWM686AF101' : `ATWM81${ad}F13E`);
-        const x = await envia(init, 8000);
-        L.add(`${ad} ATSP${sp} ${init}: ${x.r}`);
-        if (/OK/i.test(x.r) && !/ERROR/i.test(x.r)) await achou(`endereço ${ad} pelo protocolo ${sp}`);
-        else if (x.r === '?') { L.add(`# o adaptador não aceita ${init} no protocolo ${sp}`); }
+        if (sp === '5') await envia(`ATSH81${ad}F1`);
+        else if ((await envia('ATIIA' + ad)).r.trim() === '?') { semIIA = true; L.add('# o adaptador não aceita ATIIA: só o protocolo 5'); continue; }
+        const x = await envia('0100', 9000);
+        const r = x.r.replace(/SEARCHING\.*|BUS INIT:?\s*\.*\s*(OK)?/gi, '').replace(/\s+/g, ' ').trim();
+        L.add(`${ad} p${sp}: ${x.r.replace(/\s+/g, ' ').trim()}`);
+        // dados, recusa 7F, ou início aceito sem resposta ao 0100 (NO DATA depois de BUS INIT OK): tem central ali
+        if (/^([0-9A-F]{2} ?)+$/i.test(r) || (/BUS INIT:?\s*\.*\s*OK/i.test(x.r) && /NO DATA/i.test(r))) await achou(`endereço ${ad} pelo protocolo ${sp}`);
       }
       feitos.push(a); if (!principais) guarda('centrais', feitos);
     }
