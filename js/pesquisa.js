@@ -14,7 +14,11 @@ const JA_LIDOS = new Set(['010C', '010D', '0110', '010B', '0105', '0101', '010F'
 // endereços da linha K mais comuns primeiro (motor, câmbio, ABS, airbag, painel, ar…), depois todos
 const PRIMEIRO = [0x10, 0x11, 0x12, 0x17, 0x18, 0x19, 0x1A, 0x20, 0x28, 0x29, 0x2A, 0x33, 0x40, 0x41, 0x50, 0x58, 0x60, 0x6A, 0x71, 0x72];
 const ENDERECOS = [...PRIMEIRO, ...Array.from({ length: 256 }, (_, n) => n).filter(n => !PRIMEIRO.includes(n) && n !== 0xF1)];
-const FORMAS = [['4', 'ATSI'], ['5', 'ATFI'], ['3', 'ATSI']];                // protocolo e jeito de abrir a conversa
+// protocolo de cada rodada de endereços. O KW902 não aceita ATSI/ATFI (responde "?"): a conversa abre sozinha no
+// primeiro pedido, com o adaptador zerado. No 5 (KWP rápido, o da central do motor) o endereço vai no cabeçalho;
+// no 4 e no 3 (início lento) vai no ATIIA (se o adaptador não aceitar, a rodada é pulada).
+const FORMAS = ['5', '4', '3'];
+const POR_VEZ = 3;                                                     // endereços por parada (≈ 8 s cada)
 const SONDAS = ['3E', '1A80', '1A87', '1A90', '1A91', '1A9B', '2101', '2102', '2103', '2104', '2105', '0100', '010D', '03', '1802FF00'];
 const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
 const hora = () => new Date().toLocaleTimeString('pt-BR');
@@ -42,7 +46,7 @@ export class Pesquisa {
     try { this.buf = JSON.parse(localStorage.getItem(K + '.buf')) || []; } catch {}   // o que não saiu antes de fechar o painel
     try { this.st = JSON.parse(localStorage.getItem(K)) || null; } catch {}
     this.st ||= { s: 0, i: 0, seg: 0, cont: {}, achados: [], fim: false, amostra: 0, passos: 0 };
-    this.st.cen ||= { k: 0, f: 0, achadas: [], fim: false };
+    if (this.st.cen?.v !== 2) this.st.cen = { v: 2, k: 0, f: 0, achadas: [], fim: false };   // v1 usava ATSI/ATFI, que o KW902 recusa
     this.st.achados = this.st.achados.filter(a => tipo(a.r, a.c) === 'ok');   // tira as recusas "21 12" guardadas antes da v115
     this.ultCentral = 0;
   }
@@ -132,30 +136,38 @@ export class Pesquisa {
   // outra central: tenta abrir conversa num endereço (de um jeito), lê o que der e volta para a central do motor
   async passoCentral(elm) {
     const cen = this.st.cen;
-    if (cen.k >= ENDERECOS.length) { cen.fim = true; this.salva(); this.buf.push(`# ${hora()} procura de centrais terminou: ${cen.achadas.join(', ') || 'nenhuma além do motor'}`); this.descarrega('pesquisa-centrais-fim'); return; }
-    const a = hex(ENDERECOS[cen.k], 2), [sp, init] = FORMAS[cen.f];
+    if (cen.f >= FORMAS.length) { cen.fim = true; this.salva(); this.buf.push(`# ${hora()} procura de centrais terminou: ${cen.achadas.join(', ') || 'nenhuma além do motor'}`); this.descarrega('pesquisa-centrais-fim'); return; }
     const cmd = async (c, t = 1500) => (await elm.cmd(c, t)).replace(/\s+/g, ' ').trim();
     try {
-      await cmd('ATSP' + sp); await cmd('ATIIA' + a); await cmd('ATH1');
-      await cmd(sp === '3' ? 'ATSH686AF1' : `ATSH81${a}F1`);
-      await cmd(sp === '3' ? 'ATWM686AF101' : `ATWM81${a}F13E`);
-      const r = await cmd(init, 8000);
-      if (/OK/i.test(r) && !/ERROR/i.test(r)) {
-        const nome = `${a} (protocolo ${sp})`;
-        cen.achadas.push(nome); this.log(`pesquisa: outra central respondeu no endereço ${nome}`);
-        this.buf.push(`## ${hora()} CENTRAL RESPONDEU: endereço ${nome}`);
-        for (const c of SONDAS) this.buf.push(`   ${c.padEnd(10)} ${await cmd(c, 2500)}`);
-        this.descarrega('pesquisa-central-achada');
-      } else if (r === '?') this.buf.push(`# o adaptador não aceita ${init} no protocolo ${sp}`);
+      for (let n = 0; n < POR_VEZ && cen.f < FORMAS.length; n++) {
+        const a = hex(ENDERECOS[cen.k], 2), sp = FORMAS[cen.f];
+        await cmd('ATZ', 4000);                                          // fecha a conversa com a central do motor
+        await cmd('ATE0'); await cmd('ATS1'); await cmd('ATH1');         // cabeçalho ligado: mostra quem respondeu
+        await cmd('ATSP' + sp);
+        if (sp === '5') await cmd(`ATSH81${a}F1`);
+        else if ((await cmd('ATIIA' + a)) === '?') {                     // sem início lento por endereço: pula a rodada
+          this.buf.push(`# ${hora()} o adaptador não aceita ATIIA: protocolo ${sp} pulado`);
+          cen.k = 0; cen.f++; continue;
+        }
+        const r = (await cmd('0100', 9000)).replace(/SEARCHING\.*|BUS INIT:?\s*\.*\s*(OK)?/gi, '').trim();
+        const vivo = /^([0-9A-F]{2} ?)+$/i.test(r.replace(/\s+/g, ' ').trim());   // dados ou recusa 7F: tem central ali
+        if (vivo) {
+          const nome = `${a} (protocolo ${sp})`;
+          cen.achadas.push(nome); this.log(`pesquisa: central respondeu no endereço ${nome}`);
+          this.buf.push(`## ${hora()} CENTRAL RESPONDEU: endereço ${nome} · 0100 ${r}`);
+          for (const c of SONDAS) this.buf.push(`   ${c.padEnd(10)} ${await cmd(c, 2500)}`);
+          this.descarrega('pesquisa-central-achada');
+        } else if (cen.k < PRIMEIRO.length) this.buf.push(`# ${hora()} ${a} p${sp}: ${r.slice(0, 40) || 'nada'}`);
+        if (++cen.k >= ENDERECOS.length) { cen.k = 0; cen.f++; }
+      }
     } finally {
-      if (++cen.f >= FORMAS.length) { cen.f = 0; cen.k++; }
       this.salva();
       await cmd('ATZ', 4000);                                          // volta ao normal: adaptador do zero e central do motor
       await elm.initAdapter();
       elm.staticDone = false;
       await elm.initEcu();                                             // se a central não voltar, o laço do painel percebe sozinho
     }
-    if (cen.k % 10 === 0 && cen.f === 0) this.log(`pesquisa: centrais ${cen.k}/${ENDERECOS.length}`);
+    this.log(`pesquisa: centrais ${cen.k}/${ENDERECOS.length} no protocolo ${FORMAS[cen.f] || '-'}`);
   }
 
   descarrega(titulo) {
